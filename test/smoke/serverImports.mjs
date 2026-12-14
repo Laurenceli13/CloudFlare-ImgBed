@@ -19,6 +19,8 @@ const routes = [
     ['../../functions/api/manage/rename/[[path]].js', 'onRequest'],
     ['../../functions/api/manage/move/[[path]].js', 'onRequest'],
     ['../../functions/api/manage/expiry.js', 'onRequest'],
+    ['../../functions/api/manage/trash.js', 'onRequest'],
+    ['../../functions/api/manage/batch/expiry.js', 'onRequest'],
     ['../../functions/api/manage/batch/restore/chunk.js', 'onRequestPost'],
     ['../../functions/utils/fileExpiryService.js', 'cleanupExpiredFiles'],
 ];

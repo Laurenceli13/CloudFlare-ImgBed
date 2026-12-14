@@ -23,6 +23,7 @@ import { buildCdnFileUrl } from '../utils/metadata/metadataView.js';
 import {
     isExpired, getExpiresAt, capCacheControl, buildExpiringFileEtag, etagMatches, isMissingRecord
 } from '../utils/fileExpiryHelpers.js';
+import { isTrashed } from '../utils/fileOrganization.js';
 import {
     parseImageTransform,
     transformImageRequestViaUrl,
@@ -88,6 +89,9 @@ export async function onRequest(context) {  // Contents of context object
 
     // 已到期但尚未被清理的文件按不存在处理，不依赖清理任务是否准时
     if (isExpired(imgRecord.metadata)) {
+        return new Response('Error: Image Not Found', { status: 404 });
+    }
+    if (isTrashed(imgRecord.metadata) && !context.fileAccess.isAdminPreview) {
         return new Response('Error: Image Not Found', { status: 404 });
     }
     context.fileExpiresAt = getExpiresAt(imgRecord.metadata);
@@ -274,7 +278,7 @@ export async function isCachedResponseServable(context) {
     try {
         const fileId = decodeURIComponent(context.params.path).split(',').join('/');
         const record = await getDatabase(context.env).getWithMetadata(fileId);
-        return !isMissingRecord(record) && getExpiresAt(record.metadata) === null;
+        return !isMissingRecord(record) && getExpiresAt(record.metadata) === null && !isTrashed(record.metadata);
     } catch (error) {
         console.warn('Failed to validate cached file response:', error.message);
         return false;

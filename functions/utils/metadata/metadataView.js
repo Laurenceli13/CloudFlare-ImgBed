@@ -5,6 +5,7 @@
 import { findConfiguredChannel, loadChannelConfig } from './channelConfig.js';
 import { stripConfigDerivedMetadata, stripSensitiveMetadata } from './metadataSecurity.js';
 import { buildWebDAVUrl } from '../storage/webdavAPI.js';
+import { inferSourceApp } from '../fileOrganization.js';
 
 /* ========== 主要函数 ========== */
 
@@ -32,9 +33,14 @@ export async function buildFileMetadataForManagement(db, env, metadata = {}, vie
 
 // 将文件记录序列化为管理端列表接口使用的安全结构
 export async function serializeFileRecordForManagement(db, env, file, viewContext = null) {
+  const fileId = file.id || file.name;
+  const metadata = await buildFileMetadataForManagement(db, env, file.metadata, viewContext);
   return {
-    name: file.id || file.name,
-    metadata: await buildFileMetadataForManagement(db, env, file.metadata, viewContext),
+    name: fileId,
+    metadata: {
+      ...metadata,
+      SourceApp: inferSourceApp(fileId, file.metadata),
+    },
   };
 }
 

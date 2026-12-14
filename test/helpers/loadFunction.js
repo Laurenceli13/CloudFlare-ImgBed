@@ -13,9 +13,9 @@ export async function loadFunction(path, mocks = {}, globals = {}) {
     globalThis[key] = { mocks, globals };
     let source = await readFile(filename, 'utf8');
     source = source.replace(/^import\s+\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"];\r?\n/gm, (_, names, specifier) => {
-        if (/\/(?:mimeTypes|uploadFormat)(?:\.js)?$/.test(specifier)) {
-            const mimePath = specifier.endsWith('.js') ? specifier : `${specifier}.js`;
-            return `import {${names}} from ${JSON.stringify(pathToFileURL(resolve(dirname(filename), mimePath)).href)};\n`;
+        if (/\/(?:mimeTypes|uploadFormat|fileOrganization)(?:\.js)?$/.test(specifier)) {
+            const realPath = specifier.endsWith('.js') ? specifier : `${specifier}.js`;
+            return `import {${names}} from ${JSON.stringify(pathToFileURL(resolve(dirname(filename), realPath)).href)};\n`;
         }
         return `const {${names.replace(/\s+as\s+/g, ':')}} = globalThis.${key}.mocks;\n`;
     });

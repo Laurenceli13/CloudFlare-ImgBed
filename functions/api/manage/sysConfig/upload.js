@@ -1,8 +1,20 @@
-import { normalizeFileExpiryConfig, validateFileExpiryConfig } from '../../../utils/fileExpiryHelpers.js';
+import {
+    normalizeFileExpiryConfig,
+    parseExpireOption,
+    validateFileExpiryConfig,
+} from '../../../utils/fileExpiryHelpers.js';
 import { normalizeUploadFormatConfig, validateUploadFormatConfig } from '../../../utils/uploadFormat.js';
 import { getDatabase } from '../../../utils/databaseAdapter.js';
 import { normalizeWebDAVHeaders } from '../../../utils/storage/webdavAPI.js';
 import { normalizeS3UserAgent } from '../../../utils/storage/s3Client.js';
+import {
+    DEFAULT_DIRECTORY_POLICIES,
+    DEFAULT_TRASH_RETENTION_DAYS,
+    normalizeDirectoryPolicies,
+    normalizeTrashRetentionDays,
+    validateDirectoryPolicies,
+    validateTrashRetentionDays,
+} from '../../../utils/fileOrganization.js';
 
 export async function onRequest(context) {
     // 上传设置相关，GET方法读取设置，POST方法保存设置
@@ -43,6 +55,27 @@ export async function onRequest(context) {
             return new Response(fileFormat.error, { status: 400 });
         }
         settings.fileFormat = fileFormat.config;
+
+        const trashRetention = validateTrashRetentionDays(
+            settings.trashRetentionDays ?? oldSettings.trashRetentionDays ?? DEFAULT_TRASH_RETENTION_DAYS
+        );
+        if (trashRetention.error) {
+            return new Response(trashRetention.error, { status: 400 });
+        }
+        settings.trashRetentionDays = trashRetention.value;
+
+        const directoryPolicies = validateDirectoryPolicies(
+            settings.directoryPolicies ?? oldSettings.directoryPolicies ?? DEFAULT_DIRECTORY_POLICIES
+        );
+        if (directoryPolicies.error) {
+            return new Response(directoryPolicies.error, { status: 400 });
+        }
+        for (const policy of directoryPolicies.policies) {
+            if (parseExpireOption(policy.retention) === null) {
+                return new Response(`Invalid retention for directory policy ${policy.prefix}: ${policy.retention}`, { status: 400 });
+            }
+        }
+        settings.directoryPolicies = directoryPolicies.policies;
 
         try {
             for (const channel of settings.s3?.channels || []) {
@@ -350,6 +383,10 @@ export async function getUploadConfig(db, env) {
 
     settings.fileExpiry = { ...normalizeFileExpiryConfig(settingsKV.fileExpiry), fixed: false };
     settings.fileFormat = normalizeUploadFormatConfig(settingsKV.fileFormat);
+    settings.trashRetentionDays = normalizeTrashRetentionDays(settingsKV.trashRetentionDays);
+    settings.directoryPolicies = Array.isArray(settingsKV.directoryPolicies)
+        ? normalizeDirectoryPolicies(settingsKV.directoryPolicies)
+        : DEFAULT_DIRECTORY_POLICIES.map(policy => ({ ...policy }));
 
     return settings;
 }

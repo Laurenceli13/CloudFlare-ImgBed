@@ -18,8 +18,11 @@ import { fetchOthersConfig, fetchUploadConfig } from './sysConfig.js';
 import { batchRemoveFilesFromIndex } from './indexManager.js';
 import { countStorageDeleteRequests, deleteStoredFile } from '../api/manage/delete/[[path]].js';
 import {
-    FIXED_SUBREQUESTS, getSubrequestBudget, EXPIRY_MARKER_PREFIX, resolveExpiresAt, getExpiresAt, buildExpiryMarkerKey, parseExpiryMarkerKey, isMissingRecord
+    FIXED_SUBREQUESTS, getSubrequestBudget, EXPIRY_MARKER_PREFIX, resolveExpiresAt, getExpiresAt, buildExpiryMarkerKey,
+    parseExpiryMarkerKey, isMissingRecord,
+    parseExpireOption
 } from './fileExpiryHelpers.js';
+import { findMatchingDirectoryPolicy } from './fileOrganization.js';
 
 // 每个文件：重新读取记录 + 删除存储对象 + 条件删除记录；KV 删除记录前需再读一次，另需删除标记
 const SUBREQUESTS_PER_FILE = 3;
@@ -39,9 +42,24 @@ let lastOpportunisticRun = 0;
  * 计算本次上传的到期时间
  * @returns {Promise<{expiresAt: number|null}|{error: string}>}
  */
-export async function resolveUploadExpiry(context) {
+export async function resolveUploadExpiry(context, options = {}) {
     const { env, request, url } = context;
-    const { fileExpiry } = await fetchUploadConfig(env);
+    const uploadConfig = await fetchUploadConfig(env);
+    const now = options.now ?? Date.now();
+    const folder = options.folder ?? url.searchParams.get('uploadFolder') ?? '';
+    const directoryPolicy = findMatchingDirectoryPolicy(uploadConfig.directoryPolicies, folder);
+    if (directoryPolicy) {
+        if (directoryPolicy.retention === 'forever') {
+            return { expiresAt: null };
+        }
+        const duration = parseExpireOption(directoryPolicy.retention);
+        if (duration === null) {
+            return { error: `Invalid directory policy retention: ${directoryPolicy.retention}` };
+        }
+        return { expiresAt: duration ? now + duration : null };
+    }
+
+    const { fileExpiry } = uploadConfig;
     if (!fileExpiry?.enabled) {
         return { expiresAt: null };
     }
@@ -52,7 +70,7 @@ export async function resolveUploadExpiry(context) {
         return { expiresAt: null };
     }
 
-    return resolveExpiresAt(fileExpiry, url.searchParams.get('expire'));
+    return resolveExpiresAt(fileExpiry, url.searchParams.get('expire'), now);
 }
 
 function isWebDAVInternalRequest(request, webDAVConfig) {
@@ -296,7 +314,7 @@ export async function runExpiryCleanupJob(env, runtime, waitUntil, options = {})
 
 /**
  * Pages 管理端请求顺带清理一批（Pages 没有定时任务，依靠它和手动清理）；Worker 和 Docker 使用各自的定时入口
- * 同一实例内限频，不额外写入状态；功能关闭时跳过，避免未使用该功能的 KV 部署消耗 list 额度
+ * 同一实例内限频，不额外写入状态；回收站和目录策略也依赖到期清理
  */
 export function maybeCleanupExpiredFiles(context, now = Date.now()) {
     if (context.env.SERVER_RUNTIME !== 'pages') {
@@ -307,10 +325,9 @@ export function maybeCleanupExpiredFiles(context, now = Date.now()) {
     }
     lastOpportunisticRun = now;
     context.waitUntil((async () => {
-        const { fileExpiry } = await fetchUploadConfig(context.env);
-        if (fileExpiry?.enabled) {
-            await cleanupExpiredFiles(context, { now });
-        }
+        // 回收站和目录策略都通过 ExpiresAt 驱动清理，因此即使全局有效期关闭，
+        // Pages 也需要在打开管理端时顺带处理到期记录。
+        await cleanupExpiredFiles(context, { now });
     })().catch(error => {
         console.error('Expired files cleanup failed:', error);
     }));

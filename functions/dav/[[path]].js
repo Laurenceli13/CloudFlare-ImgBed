@@ -3,6 +3,7 @@ import { fetchOthersConfig } from "../utils/sysConfig";
 import { getDatabase } from "../utils/databaseAdapter";
 import { createApiToken } from "../api/manage/apiTokens";
 import { normalizeFileType } from '../utils/mimeTypes.js';
+import { extractUploadedFileId } from '../utils/davUploadResponse.js';
 
 export async function onRequest(context) {
     const { request, env } = context;
@@ -195,6 +196,23 @@ async function handlePut(request, env) {
     // 获取 WebDAV 配置的上传渠道
     const othersConfig = await fetchOthersConfig(env);
     const webdavConfig = othersConfig.webDAV || {};
+    let overwriteExisted = false;
+    if (webdavConfig.conflictPolicy === 'overwrite') {
+        const db = getDatabase(env);
+        const existing = await db.getWithMetadata(fullPath);
+        if (existing && existing.value !== null) {
+            const encodedPath = fullPath.split('/').map(encodeURIComponent).join('/');
+            const deleteUrl = new URL(`/api/manage/delete/${encodedPath}`, request.url);
+            const deleteResponse = await fetch(deleteUrl.toString(), {
+                method: 'DELETE',
+                headers: await getApiHeaders(env),
+            });
+            if (!deleteResponse.ok) {
+                return new Response('Failed to overwrite existing file', { status: 500 });
+            }
+            overwriteExisted = true;
+        }
+    }
     if (webdavConfig.uploadChannel) {
         uploadUrl.searchParams.set('uploadChannel', webdavConfig.uploadChannel);
     }
@@ -208,9 +226,20 @@ async function handlePut(request, env) {
             body: formData,
             headers: await getApiHeaders(env)
         });
-        const result = await response.json(); 
-        if (response.ok && Array.isArray(result) && result.length > 0 && result[0].src) {
-            return new Response(null, { status: 201 }); // Created
+        const result = await response.json();
+        const uploaded = Array.isArray(result) ? result[0] : result;
+        if (response.ok && uploaded && (uploaded.src || uploaded.fileId)) {
+            const actualFileId = extractUploadedFileId(uploaded) || fullPath;
+            const encodedId = actualFileId.split('/').map(encodeURIComponent).join('/');
+            const publicUrl = uploaded.publicUrl || (uploaded.src ? new URL(uploaded.src, request.url).toString() : '');
+            return new Response(null, {
+                status: overwriteExisted ? 204 : 201,
+                headers: {
+                    'Location': new URL(`/dav/${encodedId}`, request.url).toString(),
+                    'X-ImgBed-File-Id': actualFileId,
+                    ...(publicUrl ? { 'X-ImgBed-Public-Url': publicUrl } : {}),
+                },
+            });
         } else {
             const errorMsg = result.error || JSON.stringify(result);
             console.error('Upload API error:', errorMsg);

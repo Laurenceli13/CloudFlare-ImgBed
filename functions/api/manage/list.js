@@ -5,6 +5,7 @@ import {
 import { getDatabase } from '../../utils/databaseAdapter.js';
 import { createMetadataViewContext, serializeFileRecordForManagement } from '../../utils/metadata/metadataView.js';
 import { maybeCleanupExpiredFiles } from '../../utils/fileExpiryService.js';
+import { isTrashed } from '../../utils/fileOrganization.js';
 
 // CORS 跨域响应头
 const corsHeaders = {
@@ -37,6 +38,11 @@ export async function onRequest(context) {
     let label = url.searchParams.get('label') || '';
     let fileType = url.searchParams.get('fileType') || '';
     let channelName = url.searchParams.get('channelName') || '';
+    let sourceApp = url.searchParams.get('sourceApp') || '';
+    let expiry = url.searchParams.get('expiry') || '';
+    let minSize = Number(url.searchParams.get('minSize')) || 0;
+    let untagged = url.searchParams.get('untagged') === 'true';
+    let trash = url.searchParams.get('trash') === 'true';
 
     // 处理搜索关键字
     if (search) {
@@ -54,6 +60,8 @@ export async function onRequest(context) {
     const fileTypeArray = fileType ? fileType.split(',').map(t => t.trim()).filter(t => t) : [];
     const channelArray = channel ? channel.split(',').map(t => t.trim()).filter(t => t) : [];
     const channelNameArray = channelName ? channelName.split(',').map(t => t.trim()).filter(t => t) : [];
+    const sourceAppArray = sourceApp ? sourceApp.split(',').map(t => t.trim()).filter(t => t) : [];
+    const expiryArray = expiry ? expiry.split(',').map(t => t.trim()).filter(t => t) : [];
 
     // 处理目录参数
     if (dir) {
@@ -130,6 +138,11 @@ export async function onRequest(context) {
                 label: labelArray,
                 fileType: fileTypeArray,
                 channelName: channelNameArray,
+                sourceApp: sourceAppArray,
+                expiry: expiryArray,
+                minSize,
+                untagged,
+                trash,
                 includeTags: includeTagsArray,
                 excludeTags: excludeTagsArray,
                 countOnly: true
@@ -155,6 +168,11 @@ export async function onRequest(context) {
             label: labelArray,
             fileType: fileTypeArray,
             channelName: channelNameArray,
+            sourceApp: sourceAppArray,
+            expiry: expiryArray,
+            minSize,
+            untagged,
+            trash,
             includeTags: includeTagsArray,
             excludeTags: excludeTagsArray,
             includeSubdirFiles: recursive,
@@ -162,7 +180,7 @@ export async function onRequest(context) {
 
         // 索引读取失败，直接从 KV 中获取所有文件记录
         if (!result.success) {
-            const dbRecords = await getAllFileRecords(context.env, dir);
+            const dbRecords = await getAllFileRecords(context.env, dir, { trash });
 
             return new Response(JSON.stringify({
                 files: dbRecords.files,
@@ -211,7 +229,7 @@ export async function onRequest(context) {
     }
 }
 
-async function getAllFileRecords(env, dir) {
+async function getAllFileRecords(env, dir, { trash = false } = {}) {
     const allRecords = [];
     let cursor = null;
 
@@ -242,6 +260,9 @@ async function getAllFileRecords(env, dir) {
 
                 // 跳过没有元数据的文件
                 if (!item.metadata || !item.metadata.TimeStamp) {
+                    continue;
+                }
+                if (trash ? !isTrashed(item.metadata) : isTrashed(item.metadata)) {
                     continue;
                 }
 

@@ -6,7 +6,14 @@ let cfEmail = "";
 let cfApiKey = "";
 
 export async function purgeCFCache(env, cdnUrl) {
+    return purgeCFCacheBatch(env, [cdnUrl]);
+}
+
+export async function purgeCFCacheBatch(env, cdnUrls = []) {
     try {
+        const files = [...new Set(cdnUrls.filter(Boolean))].slice(0, 30);
+        if (files.length === 0) return;
+
         // 读取其他设置
         othersConfig = await fetchOthersConfig(env);
         cfZoneId = othersConfig.cloudflareApiToken.CF_ZONE_ID;
@@ -22,7 +29,7 @@ export async function purgeCFCache(env, cdnUrl) {
         const options = {
             method: 'POST',
             headers: {'Content-Type': 'application/json', 'X-Auth-Email': `${cfEmail}`, 'X-Auth-Key': `${cfApiKey}`},
-            body: `{"files":["${ cdnUrl }"]}`
+            body: JSON.stringify({ files })
         };
         await fetch(`https://api.cloudflare.com/client/v4/zones/${ cfZoneId }/purge_cache`, options);
     } catch (error) {

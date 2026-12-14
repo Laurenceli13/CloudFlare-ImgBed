@@ -39,6 +39,7 @@
 
 import { getDatabase, checkDatabaseConfig } from './databaseAdapter.js';
 import { getFileTypeCategory } from './mimeTypes.js';
+import { inferSourceApp, isTrashed } from './fileOrganization.js';
 
 const INDEX_KEY = 'manage@index';
 const INDEX_META_KEY = 'manage@index@meta'; // 索引元数据键
@@ -486,6 +487,11 @@ export async function mergeOperationsToIndex(context, options = {}) {
  * @param {Array<string>} options.excludeTags - 必须排除的标签数组
  * @param {boolean} options.countOnly - 仅返回总数
  * @param {boolean} options.includeSubdirFiles - 是否包含子目录下的文件
+     * @param {boolean} options.trash - true 仅返回回收站文件，false 仅返回正常文件
+     * @param {Array<string>|string} options.sourceApp - 来源应用筛选
+     * @param {Array<string>|string} options.expiry - 有效期筛选：soon / expired
+     * @param {number} options.minSize - 最小文件大小（MB）
+     * @param {boolean} options.untagged - 仅返回未打标签的文件
  */
 export async function readIndex(context, options = {}) {
     try {
@@ -503,7 +509,12 @@ export async function readIndex(context, options = {}) {
             includeTags = [],
             excludeTags = [],
             countOnly = false,
-            includeSubdirFiles = false
+            includeSubdirFiles = false,
+            trash = false,
+            sourceApp = [],
+            expiry = [],
+            minSize = 0,
+            untagged = false
         } = options;
 
         // 将参数统一转换为数组形式
@@ -513,6 +524,9 @@ export async function readIndex(context, options = {}) {
         const labelArr = Array.isArray(label) ? label : (label ? [label] : []);
         const fileTypeArr = Array.isArray(fileType) ? fileType : (fileType ? [fileType] : []);
         const channelNameArr = Array.isArray(channelName) ? channelName : (channelName ? [channelName] : []);
+        const sourceAppArr = Array.isArray(sourceApp) ? sourceApp : (sourceApp ? [sourceApp] : []);
+        const expiryArr = Array.isArray(expiry) ? expiry : (expiry ? [expiry] : []);
+        const minSizeMB = Number(minSize);
 
         // 处理目录满足无头有尾的格式，根目录为空
         const dirPrefix = directory === '' || directory.endsWith('/') ? directory : directory + '/';
@@ -529,7 +543,46 @@ export async function readIndex(context, options = {}) {
             throw new Error('Failed to get index');
         }
 
-        let filteredFiles = index.files;
+        let filteredFiles = index.files.filter(file =>
+            trash ? isTrashed(file.metadata) : !isTrashed(file.metadata)
+        );
+
+        if (sourceAppArr.length > 0) {
+            filteredFiles = filteredFiles.filter(file =>
+                sourceAppArr.includes(inferSourceApp(file.id, file.metadata))
+            );
+        }
+
+        if (expiryArr.length > 0) {
+            const now = Date.now();
+            const soonCutoff = now + 7 * 24 * 60 * 60 * 1000;
+            filteredFiles = filteredFiles.filter(file => {
+                const expiresAt = getExpiresAt(file.metadata);
+                if (expiresAt === null) return false;
+                return expiryArr.some(filter => {
+                    if (filter === 'expired') return expiresAt <= now;
+                    if (filter === 'soon') return expiresAt > now && expiresAt <= soonCutoff;
+                    return false;
+                });
+            });
+        }
+
+        if (Number.isFinite(minSizeMB) && minSizeMB > 0) {
+            filteredFiles = filteredFiles.filter(file => {
+                const sizeBytes = Number(file.metadata?.FileSizeBytes);
+                if (Number.isFinite(sizeBytes) && sizeBytes > 0) {
+                    return sizeBytes >= minSizeMB * 1024 * 1024;
+                }
+                const sizeMB = Number(file.metadata?.FileSize);
+                return Number.isFinite(sizeMB) && sizeMB >= minSizeMB;
+            });
+        }
+
+        if (untagged) {
+            filteredFiles = filteredFiles.filter(file =>
+                !Array.isArray(file.metadata?.Tags) || file.metadata.Tags.length === 0
+            );
+        }
 
         // 目录过滤
         if (directory) {
@@ -867,9 +920,10 @@ export async function getIndexInfo(context, options = {}) {
         const channelStats = Object.create(null);
         const directoryStats = Object.create(null);
         const typeStats = Object.create(null);
-        const uploadTrend = createUploadTrendAccumulator(index.files, options);
+        const activeFiles = index.files.filter(file => !isTrashed(file.metadata));
+        const uploadTrend = createUploadTrendAccumulator(activeFiles, options);
         
-        index.files.forEach(file => {
+        activeFiles.forEach(file => {
             const metadata = file.metadata || {};
 
             // 渠道统计
@@ -893,14 +947,14 @@ export async function getIndexInfo(context, options = {}) {
 
         return {
             success: true,
-            totalFiles: index.totalCount,
+            totalFiles: activeFiles.length,
             lastUpdated: index.lastUpdated,
             channelStats,
             directoryStats,
             typeStats,
             uploadTrend: finalizeUploadTrend(uploadTrend),
-            oldestFile: index.files[index.files.length - 1],
-            newestFile: index.files[0]
+            oldestFile: activeFiles[activeFiles.length - 1],
+            newestFile: activeFiles[0]
         };
     } catch (error) {
         console.error('Error getting index info:', error);
@@ -1695,6 +1749,11 @@ function extractDirectory(filePath) {
     return filePath.substring(0, lastSlashIndex + 1); // 包含最后的斜杠
 }
 
+function getExpiresAt(metadata) {
+    const expiresAt = Number(metadata?.ExpiresAt);
+    return metadata?.ExpiresAt != null && Number.isFinite(expiresAt) ? expiresAt : null;
+}
+
 /**
  * 将扁平目录路径列表转换为嵌套树结构
  * @param {Array<string>} directories - 目录路径数组，如 ['photos/', 'photos/2024/', 'documents/']
@@ -2160,7 +2219,7 @@ export async function getDirectoryTree(context) {
     const directorySet = new Set();
 
     if (index.files && index.files.length > 0) {
-        for (const file of index.files) {
+        for (const file of index.files.filter(item => !isTrashed(item.metadata))) {
             // 获取文件的目录路径
             const dirPath = file.metadata?.Directory || extractDirectory(file.id);
 

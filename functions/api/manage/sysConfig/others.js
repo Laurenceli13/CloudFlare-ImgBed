@@ -36,6 +36,9 @@ export async function onRequest(context) {
 
         // WebDAV internal token 管理
         const webDAV = settings.webDAV || {};
+        if (!['rename', 'overwrite'].includes(webDAV.conflictPolicy)) {
+            webDAV.conflictPolicy = 'rename';
+        }
         const wasEnabled = oldSettings.webDAV?.enabled;
         const isEnabled = webDAV.enabled;
 
@@ -109,6 +112,7 @@ export async function getOthersConfig(db, env) {
         password: kvWebDAV.password || '',
         uploadChannel: kvWebDAV.uploadChannel || '',
         channelName: kvWebDAV.channelName || '',
+        conflictPolicy: kvWebDAV.conflictPolicy === 'overwrite' ? 'overwrite' : 'rename',
         internalToken: kvWebDAV.internalToken || '',
         internalTokenId: kvWebDAV.internalTokenId || '',
         fixed: false,
