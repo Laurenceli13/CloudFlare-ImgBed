@@ -7,6 +7,7 @@ import { getDatabase } from '../utils/databaseAdapter.js';
 import { fetchPageConfig } from '../utils/sysConfig.js';
 import { resolveFileType } from '../utils/mimeTypes.js';
 import { resolveUploadExpiry } from '../utils/fileExpiryService.js';
+import { resolveUploadChannelRoute } from '../utils/mediaRouting.js';
 
 // 处理分块合并
 export async function handleChunkMerge(context) {
@@ -53,14 +54,19 @@ export async function handleChunkMerge(context) {
             return createResponse('Error: Upload session expired', { status: 410 });
         }
 
-        // 使用会话中的上传渠道，或者从URL参数获取
-        uploadChannel = url.searchParams.get('uploadChannel') || sessionInfo.uploadChannel || 'telegram';
+        // 在合并前再次按媒体类别解析渠道，确保分块会话与当前配置一致。
+        const route = resolveUploadChannelRoute(
+            context.uploadConfig,
+            originalFileType,
+            url.searchParams.get('uploadChannel') || sessionInfo.uploadChannel || 'telegram',
+            url.searchParams.get('channelName') || sessionInfo.channelName || ''
+        );
+        uploadChannel = route.channel;
         if (uploadChannel === 'webdav') {
             return createResponse('Error: WebDAV channel does not support chunked uploads. Please use non-chunked upload within your Cloudflare request body limit.', { status: 400 });
         }
 
-        // 获取指定的渠道名称（优先URL参数，其次会话信息）
-        const channelName = url.searchParams.get('channelName') || sessionInfo.channelName || '';
+        const channelName = route.channelName || '';
         context.specifiedChannelName = channelName;
 
         // 文件有效期由后端按设置决定（合并请求需携带与初始化时相同的 expire 参数）

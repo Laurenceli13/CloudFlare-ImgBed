@@ -7,6 +7,7 @@ import { CreateMultipartUploadCommand, UploadPartCommand, AbortMultipartUploadCo
 import { getDatabase, checkDatabaseConfig } from '../utils/databaseAdapter.js';
 import { fetchPageConfig } from '../utils/sysConfig.js';
 import { resolveFileType } from '../utils/mimeTypes.js';
+import { resolveUploadChannelRoute } from '../utils/mediaRouting.js';
 
 // 初始化分块上传
 export async function initializeChunkedUpload(context) {
@@ -37,13 +38,18 @@ export async function initializeChunkedUpload(context) {
         const uploadIp = getUploadIp(request);
         const ipAddress = await getIPAddress(env, uploadIp, context.securityConfig);
 
-        // 获取上传渠道
-        const uploadChannel = url.searchParams.get('uploadChannel') || 'telegram';
+        // 按媒体类别解析上传渠道；未配置时沿用请求值。
+        const route = resolveUploadChannelRoute(
+            context.uploadConfig,
+            originalFileType,
+            url.searchParams.get('uploadChannel') || 'telegram',
+            url.searchParams.get('channelName') || ''
+        );
+        const uploadChannel = route.channel;
         if (uploadChannel === 'webdav') {
             return createResponse('Error: WebDAV channel does not support chunked uploads. Please use non-chunked upload within your Cloudflare request body limit.', { status: 400 });
         }
-        // 获取指定的渠道名称
-        const channelName = url.searchParams.get('channelName') || '';
+        const channelName = route.channelName || '';
 
         // 存储上传会话信息
         const sessionInfo = {
@@ -131,13 +137,18 @@ export async function handleChunkUpload(context) {
             return createResponse('Error: Upload session expired', { status: 410 });
         }
 
-        // 获取上传渠道
-        const uploadChannel = url.searchParams.get('uploadChannel') || sessionInfo.uploadChannel || 'telegram';
+        // 重新按当前配置解析，避免客户端参数绕过媒体路由。
+        const route = resolveUploadChannelRoute(
+            context.uploadConfig,
+            originalFileType,
+            url.searchParams.get('uploadChannel') || sessionInfo.uploadChannel || 'telegram',
+            url.searchParams.get('channelName') || sessionInfo.channelName || ''
+        );
+        const uploadChannel = route.channel;
         if (uploadChannel === 'webdav') {
             return createResponse('Error: WebDAV channel does not support chunked uploads. Please use non-chunked upload within your Cloudflare request body limit.', { status: 400 });
         }
-        // 获取指定的渠道名称
-        const channelName = url.searchParams.get('channelName') || sessionInfo.channelName || '';
+        const channelName = route.channelName || '';
 
         // 将渠道名称存入 context
         context.specifiedChannelName = channelName;

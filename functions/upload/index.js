@@ -7,6 +7,7 @@ import {
     sanitizeUploadFolder
 } from "./uploadTools";
 import { getFileTypeCategory, normalizeMimeType, resolveFileType } from "../utils/mimeTypes.js";
+import { resolveUploadChannelRoute, toInternalUploadChannel } from "../utils/mediaRouting.js";
 import { initializeChunkedUpload, handleChunkUpload, uploadLargeFileToTelegram, handleCleanupRequest } from "./chunkUpload";
 import { handleChunkMerge } from "./chunkMerge";
 import { TelegramAPI } from "../utils/storage/telegramAPI";
@@ -107,37 +108,6 @@ async function processFileUpload(context, formdata = null) {
     // 路径安全性处理：防止路径穿越和特殊字符注入
     uploadFolder = sanitizeUploadFolder(uploadFolder);
 
-    let uploadChannel = 'TelegramNew';
-    switch (urlParamUploadChannel) {
-        case 'telegram':
-            uploadChannel = 'TelegramNew';
-            break;
-        case 'cfr2':
-            uploadChannel = 'CloudflareR2';
-            break;
-        case 's3':
-            uploadChannel = 'S3';
-            break;
-        case 'discord':
-            uploadChannel = 'Discord';
-            break;
-        case 'huggingface':
-            uploadChannel = 'HuggingFace';
-            break;
-        case 'webdav':
-            uploadChannel = 'WebDAV';
-            break;
-        case 'external':
-            uploadChannel = 'External';
-            break;
-        default:
-            uploadChannel = 'TelegramNew';
-            break;
-    }
-
-    // 将指定的渠道名称存入 context，供后续上传函数使用
-    context.specifiedChannelName = urlParamChannelName || null;
-
     // 获取文件信息
     const time = new Date().getTime();
     const file = formdata.get('file');
@@ -155,6 +125,16 @@ async function processFileUpload(context, formdata = null) {
     if (fileType === null || fileType === undefined || fileName === null || fileName === undefined) {
         return createResponse('Error: fileType or fileName is wrong, check the integrity of this file!', { status: 400 });
     }
+
+    // 按媒体类别路由到管理员配置的存储渠道；未配置或渠道失效时沿用请求渠道。
+    const route = resolveUploadChannelRoute(
+        context.uploadConfig,
+        fileType,
+        urlParamUploadChannel || 'telegram',
+        urlParamChannelName || ''
+    );
+    const uploadChannel = toInternalUploadChannel(route.channel);
+    context.specifiedChannelName = route.channelName || null;
 
     // 提取图片尺寸
     let imageDimensions = null;

@@ -52,6 +52,7 @@ describe('upload', () => {
             HuggingFaceAPI: class {
                 async getLfsUploadInfo() { return {}; }
                 async commitLfsFile() { return {}; }
+                async uploadFile() { return { success: true, fileUrl: 'https://hf.invalid/file' }; }
             },
         };
     });
@@ -367,5 +368,64 @@ describe('upload', () => {
         await Promise.all(waits);
         assert.equal(backgroundContext.autoTagPreview, undefined);
         assert.ok(backgroundContext.request);
+    });
+
+    it('routes ordinary uploads by media category and falls back to the requested channel', async () => {
+        const originalConfig = await mocks.fetchUploadConfig();
+        mocks.fetchUploadConfig = async () => ({
+            ...originalConfig,
+            mediaRouting: {
+                image: { channel: 'huggingface', channelName: 'mock' },
+                video: { channel: 'telegram', channelName: 'mock' },
+                audio: { channel: '', channelName: '' },
+                file: { channel: 's3', channelName: 'mock' },
+            },
+        });
+        const route = await loadFunction('functions/upload/index.js', mocks);
+        const cases = [
+            ['photo.png', 'image/png', 'telegram', 'HuggingFace'],
+            ['clip.mp4', 'video/mp4', 'huggingface', 'TelegramNew'],
+            ['voice.mp3', 'audio/mpeg', 'cfr2', 'CloudflareR2'],
+            ['doc.pdf', 'application/pdf', 'cfr2', 'S3'],
+        ];
+
+        for (const [name, type, requestedChannel, expectedChannel] of cases) {
+            const form = new FormData();
+            form.set('file', new File([png()], name, { type }));
+            const response = await route.onRequest(context(
+                `https://test/upload?uploadChannel=${requestedChannel}&autoRetry=false`,
+                form
+            ));
+            assert.equal(response.status, 200, `${name}: ${await response.clone().text()}`);
+            const [{ src }] = await response.json();
+            const record = await db.getWithMetadata(src.slice('/file/'.length));
+            assert.equal(record.metadata.Channel, expectedChannel, name);
+            assert.equal(record.metadata.ChannelName, 'mock', name);
+        }
+        await Promise.all(waits);
+    });
+
+    it('applies media routing to chunked uploads before storing a session', async () => {
+        const chunk = await loadFunction('functions/upload/chunkUpload.js', mocks);
+        const config = await mocks.fetchUploadConfig();
+        const form = new FormData();
+        form.set('originalFileName', 'clip.mp4');
+        form.set('originalFileType', 'video/mp4');
+        form.set('totalChunks', '1');
+        const ctx = context('https://test/upload?uploadChannel=huggingface', form);
+        ctx.uploadConfig = {
+            ...config,
+            mediaRouting: {
+                video: { channel: 'cfr2', channelName: 'mock' },
+            },
+        };
+
+        const response = await chunk.initializeChunkedUpload(ctx);
+        assert.equal(response.status, 200);
+        const data = await response.json();
+        assert.equal(data.sessionInfo.uploadChannel, 'cfr2');
+        const session = JSON.parse(await db.get(`upload_session_${data.uploadId}`));
+        assert.equal(session.uploadChannel, 'cfr2');
+        assert.equal(session.channelName, 'mock');
     });
 });

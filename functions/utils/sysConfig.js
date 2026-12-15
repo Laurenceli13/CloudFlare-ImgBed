@@ -4,6 +4,7 @@ import { getPageConfig } from '../api/manage/sysConfig/page.js';
 import { getOthersConfig } from '../api/manage/sysConfig/others.js';
 import { getDatabase } from './databaseAdapter.js';
 import { getIndexMeta } from './indexManager.js';
+import { createEmptyMediaRouting } from './mediaRouting.js';
 
 /**
  * 根据容量限制过滤渠道
@@ -83,7 +84,8 @@ export async function fetchUploadConfig(env, context = null) {
             s3: { channels: [] },
             discord: { channels: [] },
             huggingface: { channels: [] },
-            webdav: { channels: [] }
+            webdav: { channels: [] },
+            mediaRouting: createEmptyMediaRouting(),
         };
     }
 }

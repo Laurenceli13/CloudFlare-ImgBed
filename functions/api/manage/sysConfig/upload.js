@@ -8,6 +8,10 @@ import { getDatabase } from '../../../utils/databaseAdapter.js';
 import { normalizeWebDAVHeaders } from '../../../utils/storage/webdavAPI.js';
 import { normalizeS3UserAgent } from '../../../utils/storage/s3Client.js';
 import {
+    normalizeMediaRouting,
+    validateMediaRouting,
+} from '../../../utils/mediaRouting.js';
+import {
     DEFAULT_DIRECTORY_POLICIES,
     DEFAULT_TRASH_RETENTION_DAYS,
     normalizeDirectoryPolicies,
@@ -76,6 +80,12 @@ export async function onRequest(context) {
             }
         }
         settings.directoryPolicies = directoryPolicies.policies;
+
+        const mediaRouting = validateMediaRouting(settings.mediaRouting ?? oldSettings.mediaRouting);
+        if (mediaRouting.error) {
+            return new Response(mediaRouting.error, { status: 400 });
+        }
+        settings.mediaRouting = mediaRouting.config;
 
         try {
             for (const channel of settings.s3?.channels || []) {
@@ -387,6 +397,7 @@ export async function getUploadConfig(db, env) {
     settings.directoryPolicies = Array.isArray(settingsKV.directoryPolicies)
         ? normalizeDirectoryPolicies(settingsKV.directoryPolicies)
         : DEFAULT_DIRECTORY_POLICIES.map(policy => ({ ...policy }));
+    settings.mediaRouting = normalizeMediaRouting(settingsKV.mediaRouting);
 
     return settings;
 }
