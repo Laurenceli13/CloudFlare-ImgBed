@@ -126,7 +126,9 @@ async function getApiTokens(db) {
         await db.put('manage@sysConfig@security', JSON.stringify(settings))
     }
     
-    // 返回时不包含实际token值，只返回基本信息
+    // 管理端需要支持随时复制已创建的 Token，因此返回完整值。
+    // 此接口位于 /api/manage 下，仅管理员或具备 manage 权限的 Token 可访问，
+    // 且管理端中间件会强制设置 private, no-store 缓存策略。
     const tokenList = toKeep.map(t => ({
         id: t.id,
         name: t.name,
@@ -134,7 +136,7 @@ async function getApiTokens(db) {
         permissions: t.permissions,
         createdAt: t.createdAt,
         updatedAt: t.updatedAt,
-        token: t.token.substr(0, 15) + '...', // 只显示前15位
+        token: t.token,
         expiresAt: t.expiresAt,
         autoDelete: t.autoDelete
     }))
