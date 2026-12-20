@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { loadFunction } from './helpers/loadFunction.js';
 import { sqliteDatabase } from './helpers/database.js';
+import { extractUploadedFileId } from '../functions/utils/davUploadResponse.js';
 
 const origin = 'https://playground.example';
 const credentials = `Basic ${btoa('dav-user:test-password')}`;
@@ -12,9 +13,11 @@ async function fixture() {
     const deletions = { success: true, failed: [] };
     const files = new Map();
     const reads = [];
+    const uploads = [];
     const route = await loadFunction('functions/dav/[[path]].js', {
         fetchOthersConfig: async () => config,
         getDatabase: () => db,
+        extractUploadedFileId,
     }, {
         fetch: async (url, init) => {
             if (new URL(url).pathname.startsWith('/file/')) {
@@ -28,6 +31,10 @@ async function fixture() {
             if (new URL(url).pathname === '/api/manage/list') {
                 return Response.json({ files: [], directories: [] });
             }
+            if (new URL(url).pathname === '/upload') {
+                uploads.push({ url, method: init.method, authorization: init.headers.Authorization });
+                return Response.json([{ src: '/file/canvas/photo.png', fileId: 'canvas/photo.png' }]);
+            }
             if (new URL(url).pathname.startsWith('/api/manage/delete/')) return Response.json(deletions);
             assert.ok(new URL(url).pathname.startsWith('/api/manage/rename/'));
             assert.equal(init.headers.Authorization, 'Bearer internal-test-token');
@@ -38,14 +45,14 @@ async function fixture() {
     const middleware = await loadFunction('functions/dav/_middleware.js', {
         checkDatabaseConfig: (context) => context.next(),
     });
-    async function call(method, path = '/dav/', headers = {}, handler = route.onRequest) {
-        const context = { request: new Request(`https://img.test${path}`, { method, headers: { Origin: origin, ...headers } }), env: {} };
+    async function call(method, path = '/dav/', headers = {}, handler = route.onRequest, body = undefined) {
+        const context = { request: new Request(`https://img.test${path}`, { method, headers: { Origin: origin, ...headers }, body }), env: {} };
         const run = (index) => index === middleware.onRequest.length
             ? handler(context)
             : middleware.onRequest[index]({ ...context, next: () => run(index + 1) });
         return run(0);
     }
-    return { sqlite, db, config, renamed, files, reads, deletions, call };
+    return { sqlite, db, config, renamed, files, reads, uploads, deletions, call };
 }
 
 describe('WebDAV browser access', () => {
@@ -135,6 +142,26 @@ describe('WebDAV browser access', () => {
         assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
         assert.equal(original.headers.get('Access-Control-Allow-Origin'), null);
         assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([0, 1, 255]));
+    });
+
+    it('forwards WebDAV uploads to the media router with original bytes preserved', async () => {
+        dav.config.webDAV.uploadChannel = 'huggingface';
+        dav.config.webDAV.channelName = 'HuggingFace';
+        const response = await dav.call(
+            'PUT',
+            '/dav/canvas/photo.png',
+            { Authorization: credentials, 'Content-Type': 'image/png' },
+            undefined,
+            new Uint8Array([1, 2, 3])
+        );
+        assert.equal(response.status, 201);
+        assert.equal(dav.uploads.length, 1);
+        const forwarded = new URL(dav.uploads[0].url);
+        assert.equal(forwarded.searchParams.get('uploadChannel'), 'huggingface');
+        assert.equal(forwarded.searchParams.get('channelName'), 'HuggingFace');
+        assert.equal(forwarded.searchParams.get('serverCompress'), 'false');
+        assert.equal(forwarded.searchParams.get('skipMediaRouting'), null);
+        assert.equal(dav.uploads[0].authorization, 'Bearer internal-test-token');
     });
 
 

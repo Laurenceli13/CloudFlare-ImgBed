@@ -272,6 +272,33 @@ describe('upload', () => {
         await Promise.all(waits);
     });
 
+    it('keeps media routing for WebDAV uploads while preserving original bytes', async () => {
+        const originalConfig = await mocks.fetchUploadConfig();
+        mocks.fetchUploadConfig = async () => ({
+            ...originalConfig,
+            mediaRouting: {
+                image: { channel: 'telegram', channelName: '' },
+                video: { channel: '', channelName: '' },
+                audio: { channel: '', channelName: '' },
+                file: { channel: '', channelName: '' },
+            },
+        });
+        const route = await loadFunction('functions/upload/index.js', mocks);
+        const form = new FormData();
+        form.set('file', new File([png()], 'photo.png', { type: 'image/png' }));
+        const response = await route.onRequest(
+            context('https://test/upload?uploadChannel=huggingface&channelName=HuggingFace&serverCompress=false&autoRetry=false', form)
+        );
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.equal(storage.method, 'sendDocument');
+        const [{ src }] = await response.json();
+        const record = await db.getWithMetadata(src.slice('/file/'.length));
+        assert.equal(record.metadata.Channel, 'TelegramNew');
+        assert.equal(record.metadata.FileSizeBytes, 24);
+        assert.equal(record.metadata.FileSize, (24 / 1024 / 1024).toFixed(2));
+        await Promise.all(waits);
+    });
+
     for (const [channel, fileType, expected, responseFormat] of [
         ['cfr2', 'application/octet-stream; charset=binary', 'image/png', 'array'],
         ['s3', 'application/pdf', 'application/pdf', 'object'],

@@ -189,6 +189,8 @@ async function handlePut(request, env) {
 
     const uploadUrl = new URL(`/upload`, request.url);
     uploadUrl.searchParams.set('uploadNameType', 'origin'); // WebDAV 规范：使用原始文件名
+    // WebDAV 必须保留原始文件字节，禁止 Telegram 分流后按图片压缩转码。
+    uploadUrl.searchParams.set('serverCompress', 'false');
     if (uploadFolder) {
         uploadUrl.searchParams.set('uploadFolder', uploadFolder);
     }

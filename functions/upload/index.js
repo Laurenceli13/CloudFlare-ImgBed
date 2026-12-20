@@ -513,8 +513,12 @@ async function uploadFileToTelegram(context, fullId, metadata, fileExt, fileName
         const fileInfo = telegramAPI.getFileInfo(response);
         const filePath = await telegramAPI.getFilePath(fileInfo.file_id);
         const id = fileInfo.file_id;
-        // 更新FileSize
-        metadata.FileSize = (fileInfo.file_size / 1024 / 1024).toFixed(2);
+        // 以 Telegram 实际保存的大小为准，避免 sendPhoto 压缩后仍记录原始字节数。
+        const actualFileSize = Number(fileInfo.file_size);
+        if (Number.isFinite(actualFileSize) && actualFileSize > 0) {
+            metadata.FileSize = (actualFileSize / 1024 / 1024).toFixed(2);
+            metadata.FileSizeBytes = actualFileSize;
+        }
 
         // 将响应返回给客户端
         res = buildUploadResponse(context, returnLink);
