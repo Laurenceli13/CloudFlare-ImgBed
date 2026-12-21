@@ -12,13 +12,11 @@ import { getExpiresAt, buildExpiryMarkerKey } from './fileExpiryHelpers.js';
  * @returns {Object} 数据库适配器实例
  */
 export function createDatabaseAdapter(env) {
-    // 检查是否配置了数据库
-    if (env.img_url && typeof env.img_url.get === 'function') {
-        // 使用KV存储
-        return new KVAdapter(env.img_url);
-    } else if (env.img_d1 && typeof env.img_d1.prepare === 'function') {
-        // 使用D1数据库
+    // D1 优先，允许同时保留 KV 绑定用于回滚
+    if (env.img_d1 && typeof env.img_d1.prepare === 'function') {
         return new D1Database(env.img_d1);
+    } else if (env.img_url && typeof env.img_url.get === 'function') {
+        return new KVAdapter(env.img_url);
     } else {
         console.error('No database configured. Please configure either KV (env.img_url) or D1 (env.img_d1).');
         return null;

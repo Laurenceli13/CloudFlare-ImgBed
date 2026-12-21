@@ -2,9 +2,35 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
 import { D1Database } from '../functions/utils/d1Database.js';
+import { checkDatabaseConfig, createDatabaseAdapter } from '../functions/utils/databaseAdapter.js';
 import { sqliteDatabase } from './helpers/database.js';
 
 describe('D1 database adapter', () => {
+    it('uses D1 when both D1 and KV bindings are present', async () => {
+        const { sqlite } = await sqliteDatabase();
+        try {
+            const env = {
+                img_url: { get: () => assert.fail('KV should not be used when D1 is bound') },
+                img_d1: sqlite,
+            };
+            assert.deepEqual(checkDatabaseConfig(env), {
+                hasD1: true,
+                hasKV: true,
+                usingD1: true,
+                usingKV: false,
+                configured: true,
+            });
+
+            const adapter = createDatabaseAdapter(env);
+            assert.ok(adapter instanceof D1Database);
+            await adapter.put('file-1', '', { metadata: { FileName: 'test.png' } });
+            const saved = await adapter.getWithMetadata('file-1');
+            assert.equal(saved.metadata.FileName, 'test.png');
+        } finally {
+            sqlite.db.close();
+        }
+    });
+
     it('pages through settings with a cursor instead of stopping at the limit', async () => {
         const { db } = await sqliteDatabase();
         // Session keys sort before sysConfig keys, so a single capped page would miss them.
