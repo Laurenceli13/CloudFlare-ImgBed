@@ -20,6 +20,66 @@ function getPrefixUpperBound(prefix) {
     return null;
 }
 
+const EFFECTIVE_DIRECTORY_SQL =
+    "CASE WHEN COALESCE(json_extract(metadata, '$.Directory'), '') <> '' " +
+    "THEN json_extract(metadata, '$.Directory') " +
+    "ELSE substr(id, 1, length(rtrim(id, replace(id, '/', '')))) END";
+const TAGS_ARRAY_SQL =
+    "CASE WHEN json_type(metadata, '$.Tags') = 'array' THEN json_extract(metadata, '$.Tags') ELSE '[]' END";
+const NORMALIZED_ID_SQL = "replace(lower(ltrim(id, '/')), '//', '/')";
+const BLOCKED_FILE_SQL =
+    "(COALESCE(list_type, '') = 'Block' OR (COALESCE(label, '') = 'adult' AND COALESCE(list_type, '') <> 'White'))";
+const SOURCE_APP_GROUPS = [
+    { label: 'Muse2API', prefixes: ['muse2api/', 'muse2api-'] },
+    { label: 'Dola-Pool', prefixes: ['dola-pool/', 'dolapool/', 'dola-pool-'] },
+    { label: 'Open AI Canvas', prefixes: ['open-ai-canvas/', 'open-ai-canvas-staging/', 'open_ai_canvas/', 'canvas/'] },
+];
+
+function buildSourceGroupSql(prefixes) {
+    const parts = [];
+    const params = [];
+    for (const prefix of prefixes) {
+        parts.push(`substr(${NORMALIZED_ID_SQL}, 1, length(?)) = ?`);
+        params.push(prefix, prefix);
+        if (prefix.endsWith('/')) {
+            parts.push(`${NORMALIZED_ID_SQL} = ?`);
+            params.push(prefix.slice(0, -1));
+        }
+    }
+    return { sql: `(${parts.join(' OR ')})`, params };
+}
+
+function buildSourceAppSql(labels) {
+    if (!labels.length) return null;
+    const explicit = "trim(COALESCE(json_extract(metadata, '$.SourceApp'), ''))";
+    const known = SOURCE_APP_GROUPS.map(group => ({
+        label: group.label,
+        ...buildSourceGroupSql(group.prefixes),
+    }));
+    const knownAll = {
+        sql: `(${known.map(group => group.sql).join(' OR ')})`,
+        params: known.flatMap(group => group.params),
+    };
+    const parts = [];
+    const params = [];
+
+    for (const label of labels) {
+        const knownGroup = known.find(group => group.label === label);
+        if (label === '其他') {
+            parts.push(`(${explicit} = ? OR (${explicit} = '' AND NOT ${knownAll.sql}))`);
+            params.push(label, ...knownAll.params);
+        } else if (knownGroup) {
+            parts.push(`(${explicit} = ? OR (${explicit} = '' AND ${knownGroup.sql}))`);
+            params.push(label, ...knownGroup.params);
+        } else {
+            parts.push(`${explicit} = ?`);
+            params.push(label);
+        }
+    }
+
+    return { sql: `(${parts.join(' OR ')})`, params };
+}
+
 // ==================== 文件操作 ====================
 
 /**
@@ -150,6 +210,290 @@ D1Database.prototype.listFiles = function(options) {
             list_complete: !hasMore
         };
     });
+};
+
+/**
+ * 通用查询，返回结果行数组
+ */
+D1Database.prototype.query = function(sql, params = []) {
+    return this.db.prepare(sql).bind(...params).all().then(function(response) {
+        return response.results || [];
+    });
+};
+
+/**
+ * D1 模式直接从 files 表筛选、排序、分页，避免加载和重写整份 JSON 索引
+ */
+D1Database.prototype.queryFileIndex = async function(options = {}) {
+    const where = [];
+    const params = [];
+    const directory = options.directory || '';
+    const dirPrefix = directory === '' || directory.endsWith('/') ? directory : directory + '/';
+    const trash = Boolean(options.trash);
+
+    where.push(trash
+        ? "COALESCE(json_type(metadata, '$.Trash'), '') = 'object'"
+        : "COALESCE(json_type(metadata, '$.Trash'), '') <> 'object'");
+
+    const sourceApp = buildSourceAppSql(options.sourceApp || []);
+    if (sourceApp) {
+        where.push(sourceApp.sql);
+        params.push(...sourceApp.params);
+    }
+
+    const expiryFilters = (options.expiry || []).filter(Boolean);
+    if (expiryFilters.length) {
+        const now = Date.now();
+        const soonCutoff = now + 7 * 24 * 60 * 60 * 1000;
+        const parts = [];
+        const expiryParams = [];
+        for (const filter of expiryFilters) {
+            if (filter === 'expired') {
+                parts.push("CAST(json_extract(metadata, '$.ExpiresAt') AS REAL) <= ?");
+                expiryParams.push(now);
+            } else if (filter === 'soon') {
+                parts.push("(CAST(json_extract(metadata, '$.ExpiresAt') AS REAL) > ? AND CAST(json_extract(metadata, '$.ExpiresAt') AS REAL) <= ?)");
+                expiryParams.push(now, soonCutoff);
+            }
+        }
+        if (parts.length) {
+            where.push(`(${parts.join(' OR ')})`);
+            params.push(...expiryParams);
+        } else {
+            where.push('0 = 1');
+        }
+    }
+
+    const minSizeMB = Number(options.minSize);
+    if (Number.isFinite(minSizeMB) && minSizeMB > 0) {
+        where.push(
+            '(CASE WHEN CAST(json_extract(metadata, \'$.FileSizeBytes\') AS REAL) > 0 ' +
+            'THEN CAST(json_extract(metadata, \'$.FileSizeBytes\') AS REAL) ELSE CAST(json_extract(metadata, \'$.FileSize\') AS REAL) * 1048576 END) >= ?'
+        );
+        params.push(minSizeMB * 1024 * 1024);
+    }
+
+    if (options.untagged) {
+        where.push(`NOT EXISTS (SELECT 1 FROM json_each(${TAGS_ARRAY_SQL}) jt)`);
+    }
+
+    if (directory) {
+        where.push(
+            `(substr((${EFFECTIVE_DIRECTORY_SQL}), 1, length(?)) = ? OR COALESCE(json_extract(metadata, '$.Directory'), '') = ?)`
+        );
+        params.push(dirPrefix, dirPrefix, directory);
+    }
+
+    const channels = (options.channel || []).map(value => String(value).toLowerCase());
+    if (channels.length) {
+        where.push(`lower(COALESCE(channel, '')) IN (${channels.map(() => '?').join(', ')})`);
+        params.push(...channels);
+    }
+
+    const listTypes = options.listType || [];
+    if (listTypes.length) {
+        const parts = [];
+        const listTypeParams = [];
+        for (const value of listTypes) {
+            if (value === 'None') {
+                parts.push("COALESCE(list_type, '') IN ('', 'None')");
+            } else {
+                parts.push('list_type = ?');
+                listTypeParams.push(value);
+            }
+        }
+        where.push(`(${parts.join(' OR ')})`);
+        params.push(...listTypeParams);
+    }
+
+    const accessStatuses = options.accessStatus || [];
+    if (accessStatuses.length) {
+        const parts = [];
+        for (const value of accessStatuses) {
+            if (value === 'normal') parts.push(`NOT ${BLOCKED_FILE_SQL}`);
+            if (value === 'blocked') parts.push(BLOCKED_FILE_SQL);
+        }
+        where.push(parts.length ? `(${parts.join(' OR ')})` : '0 = 1');
+    }
+
+    const labels = options.label || [];
+    if (labels.length) {
+        const parts = [];
+        const labelParams = [];
+        for (const value of labels) {
+            if (value === 'normal') {
+                parts.push("COALESCE(label, '') IN ('', 'None', 'everyone')");
+            } else {
+                parts.push('label = ?');
+                labelParams.push(value);
+            }
+        }
+        where.push(`(${parts.join(' OR ')})`);
+        params.push(...labelParams);
+    }
+
+    const fileTypes = options.fileType || [];
+    if (fileTypes.length) {
+        const parts = [];
+        for (const value of fileTypes) {
+            if (value === 'image') parts.push("instr(lower(COALESCE(file_type, '')), 'image/') = 1");
+            if (value === 'video') parts.push("instr(lower(COALESCE(file_type, '')), 'video/') = 1");
+            if (value === 'audio') parts.push("instr(lower(COALESCE(file_type, '')), 'audio/') = 1");
+            if (value === 'other') {
+                parts.push(
+                    "(instr(lower(COALESCE(file_type, '')), 'image/') <> 1 AND " +
+                    "instr(lower(COALESCE(file_type, '')), 'video/') <> 1 AND " +
+                    "instr(lower(COALESCE(file_type, '')), 'audio/') <> 1)"
+                );
+            }
+        }
+        where.push(parts.length ? `(${parts.join(' OR ')})` : '0 = 1');
+    }
+
+    const channelNames = options.channelName || [];
+    if (channelNames.length) {
+        const parts = [];
+        const channelNameParams = [];
+        for (const value of channelNames) {
+            const separator = value.indexOf(':');
+            if (separator >= 0) {
+                parts.push('(channel = ? AND channel_name = ?)');
+                channelNameParams.push(value.slice(0, separator), value.slice(separator + 1));
+            } else {
+                parts.push('channel_name = ?');
+                channelNameParams.push(value);
+            }
+        }
+        where.push(`(${parts.join(' OR ')})`);
+        params.push(...channelNameParams);
+    }
+
+    for (const rawTag of options.includeTags || []) {
+        where.push(
+            `EXISTS (SELECT 1 FROM json_each(${TAGS_ARRAY_SQL}) jt WHERE lower(CAST(jt.value AS TEXT)) = ?)`
+        );
+        params.push(String(rawTag).toLowerCase());
+    }
+    for (const rawTag of options.excludeTags || []) {
+        where.push(
+            `NOT EXISTS (SELECT 1 FROM json_each(${TAGS_ARRAY_SQL}) jt WHERE lower(CAST(jt.value AS TEXT)) = ?)`
+        );
+        params.push(String(rawTag).toLowerCase());
+    }
+
+    const search = String(options.search || '').trim().toLowerCase();
+    if (search) {
+        where.push("(instr(lower(COALESCE(file_name, '')), ?) > 0 OR instr(lower(id), ?) > 0)");
+        params.push(search, search);
+    }
+
+    const baseWhere = where.join(' AND ') || '1 = 1';
+    const countRows = await this.query(
+        'SELECT COUNT(*) AS totalCount, ' +
+        `COALESCE(SUM(CASE WHEN (${EFFECTIVE_DIRECTORY_SQL}) = ? THEN 1 ELSE 0 END), 0) AS directFileCount ` +
+        `FROM files WHERE ${baseWhere}`,
+        [dirPrefix, ...params]
+    );
+    const totalCount = Number(countRows[0]?.totalCount || 0);
+    const directFileCount = Number(countRows[0]?.directFileCount || 0);
+
+    if (options.countOnly) {
+        return {
+            files: [],
+            directories: [],
+            totalCount,
+            directFileCount,
+            directFolderCount: 0,
+            returnedCount: 0,
+            indexLastUpdated: Date.now(),
+            success: true,
+        };
+    }
+
+    const directoryRows = await this.query(
+        `SELECT DISTINCT (${EFFECTIVE_DIRECTORY_SQL}) AS effectiveDir FROM files WHERE ${baseWhere}`,
+        params
+    );
+    const directories = new Set();
+    for (const row of directoryRows) {
+        const fileDir = row.effectiveDir || '';
+        if (!fileDir || !fileDir.startsWith(dirPrefix)) continue;
+        const relativePath = fileDir.substring(dirPrefix.length);
+        const firstSlashIndex = relativePath.indexOf('/');
+        if (firstSlashIndex !== -1) {
+            directories.add(dirPrefix + relativePath.substring(0, firstSlashIndex));
+        }
+    }
+
+    const pageWhere = [...where];
+    const pageParams = [...params];
+    if (!options.includeSubdirFiles) {
+        pageWhere.push(`(${EFFECTIVE_DIRECTORY_SQL}) = ?`);
+        pageParams.push(dirPrefix);
+    }
+    let sql = `SELECT id, metadata FROM files WHERE ${pageWhere.join(' AND ') || '1 = 1'} ` +
+        'ORDER BY COALESCE(timestamp, 0) DESC, id DESC';
+    const requestedCount = Number(options.count);
+    if (requestedCount !== -1) {
+        sql += ' LIMIT ? OFFSET ?';
+        pageParams.push(Math.max(1, Number.isFinite(requestedCount) ? requestedCount : 50), Math.max(0, Number(options.start) || 0));
+    }
+    const rows = await this.query(sql, pageParams);
+    const files = rows.map(row => ({
+        id: row.id,
+        metadata: JSON.parse(row.metadata || '{}'),
+    }));
+
+    return {
+        files,
+        directories: Array.from(directories).sort(),
+        totalCount,
+        directFileCount,
+        directFolderCount: directories.size,
+        returnedCount: files.length,
+        indexLastUpdated: Date.now(),
+        success: true,
+    };
+};
+
+/**
+ * D1 模式统计索引元数据，供渠道容量检查使用
+ */
+D1Database.prototype.getIndexMetaStats = async function() {
+    const summaryRows = await this.query(
+        'SELECT COUNT(*) AS totalCount, ' +
+        "COALESCE(SUM(CAST(json_extract(metadata, '$.FileSize') AS REAL)), 0) AS totalSizeMB, " +
+        'COALESCE(MAX(timestamp), 0) AS lastUpdated FROM files'
+    );
+    const channelRows = await this.query(
+        "SELECT channel_name, COUNT(*) AS fileCount, " +
+        "COALESCE(SUM(CAST(json_extract(metadata, '$.FileSize') AS REAL)), 0) AS usedMB " +
+        "FROM files WHERE COALESCE(channel_name, '') <> '' GROUP BY channel_name"
+    );
+    const summary = summaryRows[0] || {};
+    const channelStats = {};
+    for (const row of channelRows) {
+        channelStats[row.channel_name] = {
+            usedMB: Number(row.usedMB || 0),
+            fileCount: Number(row.fileCount || 0),
+        };
+    }
+    return {
+        totalCount: Number(summary.totalCount || 0),
+        totalSizeMB: Math.round(Number(summary.totalSizeMB || 0) * 100) / 100,
+        channelStats,
+        lastUpdated: Number(summary.lastUpdated || 0),
+    };
+};
+
+/**
+ * D1 模式列出所有有效目录，供目录树使用
+ */
+D1Database.prototype.listDistinctDirectories = function() {
+    return this.query(
+        `SELECT DISTINCT (${EFFECTIVE_DIRECTORY_SQL}) AS directory FROM files ` +
+        "WHERE COALESCE(json_type(metadata, '$.Trash'), '') <> 'object'"
+    ).then(rows => rows.map(row => row.directory).filter(Boolean));
 };
 
 /**

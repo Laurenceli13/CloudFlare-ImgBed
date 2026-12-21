@@ -50,6 +50,10 @@ const INDEX_CHUNK_SIZE_KV = 5000; // KV 存储分块大小
 const KV_LIST_LIMIT = 1000; // 数据库列出批量大小
 const BATCH_SIZE = 10; // 批量处理大小
 
+function usesDirectD1Queries(env) {
+    return checkDatabaseConfig(env).usingD1;
+}
+
 /**
  * 根据数据库类型获取索引分块大小
  * @param {Object} env - 环境变量
@@ -68,6 +72,9 @@ export function getIndexChunkSize(env) {
  */
 export async function addFileToIndex(context, fileId, metadata = null) {
     const { env } = context;
+    if (usesDirectD1Queries(env)) {
+        return { success: true, operationId: null };
+    }
     const db = getDatabase(env);
 
     try {
@@ -102,6 +109,9 @@ export async function addFileToIndex(context, fileId, metadata = null) {
 export async function batchAddFilesToIndex(context, files, options = {}) {
     try {
         const { env } = context;
+        if (usesDirectD1Queries(env)) {
+            return { success: true, operationId: null, totalProcessed: files.length };
+        }
         const { skipExisting = false } = options;
         const db = getDatabase(env);
 
@@ -157,6 +167,9 @@ export async function batchAddFilesToIndex(context, files, options = {}) {
  */
 export async function removeFileFromIndex(context, fileId) {
     try {
+        if (usesDirectD1Queries(context.env)) {
+            return { success: true, operationId: null };
+        }
         // 记录删除操作
         const operationId = await recordOperation(context, 'remove', {
             fileId
@@ -177,6 +190,9 @@ export async function removeFileFromIndex(context, fileId) {
  */
 export async function batchRemoveFilesFromIndex(context, fileIds) {
     try {
+        if (usesDirectD1Queries(context.env)) {
+            return { success: true, operationId: null, totalProcessed: fileIds.length };
+        }
         // 记录批量删除操作
         const operationId = await recordOperation(context, 'batch_remove', {
             fileIds
@@ -209,6 +225,9 @@ export async function batchRemoveFilesFromIndex(context, fileIds) {
 export async function moveFileInIndex(context, originalFileId, newFileId, newMetadata = null) {
     try {
         const { env } = context;
+        if (usesDirectD1Queries(env)) {
+            return { success: true, operationId: null };
+        }
         const db = getDatabase(env);
 
         // 确定最终的metadata
@@ -248,6 +267,9 @@ export async function moveFileInIndex(context, originalFileId, newFileId, newMet
 export async function batchMoveFilesInIndex(context, moveOperations) {
     try {
         const { env } = context;
+        if (usesDirectD1Queries(env)) {
+            return { success: true, operationId: null, totalProcessed: moveOperations.length };
+        }
         const db = getDatabase(env);
 
         // 处理每个移动操作的metadata
@@ -304,6 +326,18 @@ export async function batchMoveFilesInIndex(context, moveOperations) {
  * @returns {Object} 合并结果
  */
 export async function mergeOperationsToIndex(context, options = {}) {
+    if (usesDirectD1Queries(context.env)) {
+        return {
+            success: true,
+            processedOperations: 0,
+            addedCount: 0,
+            updatedCount: 0,
+            removedCount: 0,
+            movedCount: 0,
+            totalFiles: 0,
+            message: 'D1 mode queries the files table directly'
+        };
+    }
     const { request } = context;
     const { cleanupAfterMerge = true } = options;
     
@@ -530,6 +564,31 @@ export async function readIndex(context, options = {}) {
 
         // 处理目录满足无头有尾的格式，根目录为空
         const dirPrefix = directory === '' || directory.endsWith('/') ? directory : directory + '/';
+
+        if (usesDirectD1Queries(context.env)) {
+            const db = getDatabase(context.env);
+            return await db.queryFileIndex({
+                search,
+                directory: dirPrefix,
+                start,
+                count,
+                channel: channelArr,
+                listType: listTypeArr,
+                accessStatus: accessStatusArr,
+                label: labelArr,
+                fileType: fileTypeArr,
+                channelName: channelNameArr,
+                includeTags,
+                excludeTags,
+                countOnly,
+                includeSubdirFiles,
+                trash,
+                sourceApp: sourceAppArr,
+                expiry: expiryArr,
+                minSize: minSizeMB,
+                untagged,
+            });
+        }
 
         // 处理挂起的操作
         const mergeResult = await mergeOperationsToIndex(context);
@@ -810,6 +869,15 @@ export async function rebuildIndex(context, progressCallback = null) {
     const db = getDatabase(env);
 
     try {
+        if (usesDirectD1Queries(env)) {
+            const stats = await db.getIndexMetaStats();
+            return {
+                success: true,
+                processedCount: stats.totalCount,
+                indexedCount: stats.totalCount,
+                message: 'D1 mode queries the files table directly'
+            };
+        }
         console.log('Starting index rebuild...');
         
         let cursor = null;
@@ -905,6 +973,9 @@ export async function rebuildIndex(context, progressCallback = null) {
  */
 export async function getIndexInfo(context, options = {}) {
     try {
+        if (usesDirectD1Queries(context.env)) {
+            return await getD1IndexInfo(context, options);
+        }
         const index = await getIndex(context);
 
         // 检查索引是否成功获取
@@ -962,15 +1033,87 @@ export async function getIndexInfo(context, options = {}) {
     }
 }
 
+async function getD1IndexInfo(context, options = {}) {
+    const db = getDatabase(context.env);
+    const activeWhere = "COALESCE(json_type(metadata, '$.Trash'), '') <> 'object'";
+    const [totalRows, channelRows, directoryRows, typeRows, trendRows, newestRows, oldestRows] = await Promise.all([
+        db.query(`SELECT COUNT(*) AS count, COALESCE(MAX(timestamp), 0) AS lastUpdated FROM files WHERE ${activeWhere}`),
+        db.query(
+            `SELECT CASE WHEN COALESCE(channel, '') = 'TelegramNew' THEN 'Telegram' ` +
+            "WHEN TRIM(COALESCE(channel, '')) = '' THEN 'Telegraph' ELSE TRIM(channel) END AS channelKey, " +
+            `COUNT(*) AS count FROM files WHERE ${activeWhere} GROUP BY channelKey`
+        ),
+        db.query(
+            `SELECT CASE WHEN COALESCE(directory, '') <> '' THEN directory ` +
+            "ELSE substr(id, 1, length(rtrim(id, replace(id, '/', '')))) END AS directoryKey, " +
+            `COUNT(*) AS count FROM files WHERE ${activeWhere} GROUP BY directoryKey`
+        ),
+        db.query(
+            "SELECT CASE WHEN COALESCE(label, '') = 'adult' AND COALESCE(list_type, '') <> 'White' THEN 'Block' " +
+            "WHEN COALESCE(list_type, '') IN ('', 'None') THEN 'None' ELSE list_type END AS listTypeKey, " +
+            `COUNT(*) AS count FROM files WHERE ${activeWhere} GROUP BY listTypeKey`
+        ),
+        db.query(
+            `SELECT timestamp, channel, channel_name FROM files WHERE ${activeWhere} ` +
+            'AND timestamp IS NOT NULL ORDER BY timestamp DESC'
+        ),
+        db.query(
+            `SELECT id, metadata FROM files WHERE ${activeWhere} ` +
+            'ORDER BY COALESCE(timestamp, 0) DESC, id DESC LIMIT 1'
+        ),
+        db.query(
+            `SELECT id, metadata FROM files WHERE ${activeWhere} ` +
+            'ORDER BY COALESCE(timestamp, 0) ASC, id ASC LIMIT 1'
+        ),
+    ]);
+
+    const total = totalRows[0] || {};
+    const channelStats = Object.create(null);
+    const directoryStats = Object.create(null);
+    const typeStats = Object.create(null);
+    for (const row of channelRows) {
+        incrementStat(channelStats, row.channelKey, Number(row.count || 0));
+    }
+    for (const row of directoryRows) {
+        incrementStat(directoryStats, row.directoryKey || '/', Number(row.count || 0));
+    }
+    for (const row of typeRows) incrementStat(typeStats, row.listTypeKey || 'None', Number(row.count || 0));
+
+    const trendFiles = trendRows.map(row => ({
+        metadata: {
+            TimeStamp: row.timestamp,
+            Channel: row.channel,
+            ChannelName: row.channel_name,
+        },
+    }));
+    const uploadTrend = createUploadTrendAccumulator(trendFiles, options);
+    for (const file of trendFiles) {
+        addUploadTrendPoint(uploadTrend, file.metadata, normalizeChannel(file.metadata.Channel));
+    }
+
+    const parseFile = row => row ? { id: row.id, metadata: JSON.parse(row.metadata || '{}') } : undefined;
+    return {
+        success: true,
+        totalFiles: Number(total.count || 0),
+        lastUpdated: Number(total.lastUpdated || 0),
+        channelStats,
+        directoryStats,
+        typeStats,
+        uploadTrend: finalizeUploadTrend(uploadTrend),
+        oldestFile: parseFile(oldestRows[0]),
+        newestFile: parseFile(newestRows[0]),
+    };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TREND_MAX_POINTS = 90;
 const MAX_TREND_POINTS = 366;
 const DEFAULT_TREND_SERIES_LIMIT = 8;
 const MAX_TREND_SERIES_LIMIT = 20;
 
-function incrementStat(stats, key) {
+function incrementStat(stats, key, increment = 1) {
     const normalizedKey = normalizeTrendKey(key);
-    stats[normalizedKey] = (stats[normalizedKey] || 0) + 1;
+    stats[normalizedKey] = (stats[normalizedKey] || 0) + increment;
 }
 
 function normalizeChannel(channel) {
@@ -1298,6 +1441,10 @@ export async function getIndexMeta(context) {
     const db = getDatabase(env);
 
     try {
+        if (usesDirectD1Queries(env)) {
+            const stats = await db.getIndexMetaStats();
+            return { success: true, ...stats };
+        }
         const metadataStr = await db.get(INDEX_META_KEY);
         if (!metadataStr) {
             return {
@@ -2152,6 +2299,23 @@ export async function getIndexStorageStats(context) {
     const db = getDatabase(env);
 
     try {
+        if (usesDirectD1Queries(env)) {
+            const stats = await db.getIndexMetaStats();
+            return {
+                success: true,
+                isChunked: false,
+                databaseType: 'd1',
+                metadata: {
+                    ...stats,
+                    chunkCount: 0,
+                    chunkSize: 0,
+                },
+                chunks: [],
+                totalChunks: 0,
+                existingChunks: 0,
+                totalSize: 0,
+            };
+        }
         // 获取元数据
         const metadataStr = await db.get(INDEX_META_KEY);
         if (!metadataStr) {
@@ -2209,6 +2373,22 @@ export async function getIndexStorageStats(context) {
  * @returns {Object} 树形结构 { name, path, children }
  */
 export async function getDirectoryTree(context) {
+    if (usesDirectD1Queries(context.env)) {
+        const db = getDatabase(context.env);
+        const directories = await db.listDistinctDirectories();
+        const directorySet = new Set();
+        for (const fileDir of directories) {
+            const normalizedDir = fileDir.endsWith('/') ? fileDir : fileDir + '/';
+            const parts = normalizedDir.split('/').filter(Boolean);
+            let currentPath = '';
+            for (const part of parts) {
+                currentPath += part + '/';
+                directorySet.add(currentPath);
+            }
+        }
+        return buildTree(Array.from(directorySet));
+    }
+
     // 1. 合并挂起操作
     await mergeOperationsToIndex(context);
 

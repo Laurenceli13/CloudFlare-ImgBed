@@ -1,5 +1,6 @@
 import { readIndex } from "../../../utils/indexManager.js";
 import { filterTagsByPrefix } from "../../../utils/tagHelpers.js";
+import { checkDatabaseConfig, getDatabase } from "../../../utils/databaseAdapter.js";
 
 /**
  * Tag Autocomplete API
@@ -36,6 +37,33 @@ export async function onRequest(context) {
             }), {
                 status: 400,
                 headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
+        if (checkDatabaseConfig(context.env).usingD1) {
+            const db = getDatabase(context.env);
+            const rows = await db.query(
+                "SELECT DISTINCT lower(trim(CAST(jt.value AS TEXT))) AS tag FROM files, " +
+                "json_each(CASE WHEN json_type(metadata, '$.Tags') = 'array' THEN json_extract(metadata, '$.Tags') ELSE '[]' END) jt " +
+                "WHERE COALESCE(json_type(metadata, '$.Trash'), '') <> 'object' " +
+                "AND jt.value IS NOT NULL AND trim(CAST(jt.value AS TEXT)) <> ''"
+            );
+            const tagsArray = rows.map(row => row.tag).filter(Boolean).sort();
+            const filteredTags = prefix
+                ? filterTagsByPrefix(tagsArray, prefix, limit)
+                : tagsArray.slice(0, limit);
+            return new Response(JSON.stringify({
+                success: true,
+                prefix,
+                tags: filteredTags,
+                total: filteredTags.length,
+                hasMore: tagsArray.length > filteredTags.length
+            }), {
+                status: 200,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Cache-Control': 'private, max-age=60'
+                }
             });
         }
 
