@@ -1,6 +1,6 @@
 import { createS3Client } from '../utils/storage/s3Client.js';
 /* ======= 客户端分块上传处理 ======= */
-import { createResponse, checkUploadFormat, selectConsistentChannel, getUploadIp, getIPAddress, buildUniqueFileId, endUpload } from './uploadTools';
+import { createResponse, checkUploadFormat, selectConsistentChannel, buildUniqueFileId, endUpload } from './uploadTools';
 import { TelegramAPI } from '../utils/storage/telegramAPI';
 import { DiscordAPI } from '../utils/storage/discordAPI';
 import { CreateMultipartUploadCommand, UploadPartCommand, AbortMultipartUploadCommand } from "@aws-sdk/client-s3";
@@ -34,10 +34,6 @@ export async function initializeChunkedUpload(context) {
         const random = Math.random().toString(36).slice(2, 11);
         const uploadId = `upload_${timestamp}_${random}`;
 
-        // 获取上传IP
-        const uploadIp = getUploadIp(request);
-        const ipAddress = await getIPAddress(env, uploadIp, context.securityConfig);
-
         // 按媒体类别解析上传渠道；未配置时沿用请求值。
         const route = resolveUploadChannelRoute(
             context.uploadConfig,
@@ -59,8 +55,6 @@ export async function initializeChunkedUpload(context) {
             totalChunks,
             uploadChannel,
             channelName,
-            uploadIp,
-            ipAddress,
             status: 'initialized',
             createdAt: timestamp,
             expiresAt: timestamp + 3600000 // 1小时过期

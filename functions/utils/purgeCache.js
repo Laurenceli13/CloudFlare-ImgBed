@@ -1,37 +1,40 @@
 import { fetchOthersConfig } from "./sysConfig";
 
-let othersConfig = {};
-let cfZoneId = "";
-let cfEmail = "";
-let cfApiKey = "";
+export async function purgeFileBatch(env, origin, fileIds, directories) {
+    if (!fileIds.length) return;
+    const urls = fileIds.map(id => origin + '/file/' + id.split('/').map(encodeURIComponent).join('/'));
+    const dirs = [...new Set(directories)];
+    await Promise.all([
+        purgeCFCache(env, urls),
+        purgeRandomFileListCache(origin, ...dirs),
+        purgePublicFileListCache(origin, ...dirs),
+    ]);
+}
 
 export async function purgeCFCache(env, cdnUrl) {
-    return purgeCFCacheBatch(env, [cdnUrl]);
+    return purgeCFCacheBatch(env, Array.isArray(cdnUrl) ? cdnUrl : [cdnUrl]);
 }
 
 export async function purgeCFCacheBatch(env, cdnUrls = []) {
     try {
-        const files = [...new Set(cdnUrls.filter(Boolean))].slice(0, 30);
-        if (files.length === 0) return;
+        const files = [...new Set(cdnUrls.filter(Boolean))];
+        if (!files.length) return;
 
-        // 读取其他设置
-        othersConfig = await fetchOthersConfig(env);
-        cfZoneId = othersConfig.cloudflareApiToken.CF_ZONE_ID;
-        cfEmail = othersConfig.cloudflareApiToken.CF_EMAIL;
-        cfApiKey = othersConfig.cloudflareApiToken.CF_API_KEY;
+        const othersConfig = await fetchOthersConfig(env);
+        const { CF_ZONE_ID: cfZoneId, CF_EMAIL: cfEmail, CF_API_KEY: cfApiKey } = othersConfig.cloudflareApiToken;
 
         // 如果没有配置Cloudflare API，跳过缓存清除
         if (!cfZoneId || !cfEmail || !cfApiKey) {
             return;
         }
 
-        // 清除CDN缓存
-        const options = {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json', 'X-Auth-Email': `${cfEmail}`, 'X-Auth-Key': `${cfApiKey}`},
-            body: JSON.stringify({ files })
-        };
-        await fetch(`https://api.cloudflare.com/client/v4/zones/${ cfZoneId }/purge_cache`, options);
+        for (let i = 0; i < files.length; i += 30) {
+            await fetch(`https://api.cloudflare.com/client/v4/zones/${cfZoneId}/purge_cache`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Auth-Email': cfEmail, 'X-Auth-Key': cfApiKey },
+                body: JSON.stringify({ files: files.slice(i, i + 30) }),
+            });
+        }
     } catch (error) {
         console.error('Failed to purge CF cache:', error.message || error);
     }
