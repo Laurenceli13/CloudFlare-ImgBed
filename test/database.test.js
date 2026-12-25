@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
 import { D1Database } from '../functions/utils/d1Database.js';
 import { checkDatabaseConfig, createDatabaseAdapter } from '../functions/utils/databaseAdapter.js';
+import { exceedsKVLimit } from '../functions/utils/metadata/fileUpdates.js';
 import { sqliteDatabase } from './helpers/database.js';
 
 describe('D1 database adapter', () => {
@@ -53,6 +54,18 @@ describe('D1 database adapter', () => {
         assert.equal(pages, 3);
         assert.deepEqual(names.slice(-1), ['manage@sysConfig@upload']);
         assert.equal(new Set(names).size, 6);
+    });
+
+    it('does not apply the KV metadata limit while D1 is the active database', async () => {
+        const { sqlite } = await sqliteDatabase();
+        try {
+            const metadata = { Description: 'x'.repeat(2048) };
+            assert.equal(exceedsKVLimit({ img_url: {}, img_d1: sqlite }, metadata), false);
+            assert.equal(exceedsKVLimit({ img_url: {} }, metadata), true);
+            assert.equal(exceedsKVLimit({ img_d1: sqlite }, metadata), false);
+        } finally {
+            sqlite.db.close();
+        }
     });
 });
 
