@@ -13,7 +13,7 @@ From the repository root, use Node.js 22 and the locked dependencies (`npm ci`).
 | `npm run test:registry` | Build identity, contents of the frontend npm package, and publication decisions |
 | `npx --no-install wrangler pages functions build functions --outdir data/ci-pages-build` | Whether Pages Functions bundle successfully |
 
-For one module, run `npx --no-install mocha test/delete.test.js`. Use `--grep` to select a particular behavior. The main regression workflow also packs and verifies the frontend archive in a separate job without publishing it.
+For one module, run `node --import ./deploy/server/register.mjs ./node_modules/mocha/bin/mocha test/delete.test.js`. Use `--grep` to select a particular behavior. The main regression workflow also packs and verifies the frontend archive in a separate job without publishing it.
 
 ## What the suite covers
 
