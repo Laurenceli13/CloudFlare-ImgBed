@@ -124,9 +124,9 @@ describe('D1 direct file queries', () => {
         const meta = await getIndexMeta(context);
         assert.equal(meta.success, true);
         assert.equal(meta.totalCount, 5);
-        assert.equal(meta.channelStats['图床'].fileCount, 2);
-        assert.equal(meta.channelStats['HF-1'].fileCount, 2);
-        assert.equal(meta.channelStats['S3-1'].fileCount, 1);
+        assert.equal(meta.channelStats['Telegram:图床'].fileCount, 2);
+        assert.equal(meta.channelStats['HuggingFace:HF-1'].fileCount, 2);
+        assert.equal(meta.channelStats['S3:S3-1'].fileCount, 1);
         assert.equal(meta.totalSizeMB, 8);
 
         const info = await getIndexInfo(context, {});
@@ -150,12 +150,13 @@ describe('D1 direct file queries', () => {
     });
 
     it('skips writing index operations in D1 mode', async () => {
+        sqlite.exec('CREATE TABLE index_operations (id TEXT PRIMARY KEY)');
         await db.put('new.png', '', {
             metadata: { FileName: 'new.png', FileType: 'image/png', TimeStamp: 6000 },
         });
         const result = await addFileToIndex(context, 'new.png', { FileName: 'new.png' });
         assert.equal(result.success, true);
-        const rows = await db.query('SELECT COUNT(*) AS count FROM index_operations');
-        assert.equal(rows[0].count, 0);
+        const row = sqlite.db.prepare('SELECT COUNT(*) AS count FROM index_operations').get();
+        assert.equal(row.count, 0);
     });
 });

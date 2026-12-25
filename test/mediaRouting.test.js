@@ -113,6 +113,7 @@ describe('media routing', () => {
                 fileExpiry: { enabled: false },
                 mediaRouting: stored.mediaRouting,
             }),
+            checkDatabaseConfig: () => ({ usingKV: false, usingD1: true }),
         });
         const response = await userConfigRoute.onRequest({ env: {} });
         const body = await response.json();

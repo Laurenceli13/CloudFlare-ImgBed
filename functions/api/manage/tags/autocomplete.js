@@ -40,47 +40,17 @@ export async function onRequest(context) {
             });
         }
 
-        if (checkDatabaseConfig(context.env).usingD1) {
-            const db = getDatabase(context.env);
-            const rows = await db.query(
-                "SELECT DISTINCT lower(trim(CAST(jt.value AS TEXT))) AS tag FROM files, " +
-                "json_each(CASE WHEN json_type(metadata, '$.Tags') = 'array' THEN json_extract(metadata, '$.Tags') ELSE '[]' END) jt " +
-                "WHERE COALESCE(json_type(metadata, '$.Trash'), '') <> 'object' " +
-                "AND jt.value IS NOT NULL AND trim(CAST(jt.value AS TEXT)) <> ''"
-            );
-            const tagsArray = rows.map(row => row.tag).filter(Boolean).sort();
-            const filteredTags = prefix
-                ? filterTagsByPrefix(tagsArray, prefix, limit)
-                : tagsArray.slice(0, limit);
-            return new Response(JSON.stringify({
-                success: true,
-                prefix,
-                tags: filteredTags,
-                total: filteredTags.length,
-                hasMore: tagsArray.length > filteredTags.length
-            }), {
-                status: 200,
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Cache-Control': 'private, max-age=60'
-                }
-            });
-        }
-
-        // Read from index (only first 1000 files)
+        // Suggestions come from the most recent 1000 files.
         const result = await readIndex(context, {
             start: 0,
             count: 1000,
+            projection: 'tags',
             includeSubdirFiles: true
         });
 
         if (!result.success) {
-            return new Response(JSON.stringify({
-                error: 'Failed to read index',
-                message: 'Index not available'
-            }), {
-                status: 500,
-                headers: { 'Content-Type': 'application/json' }
+            return Response.json({ error: 'File list unavailable' }, {
+                status: 503, headers: { 'Cache-Control': 'no-store' }
             });
         }
 
