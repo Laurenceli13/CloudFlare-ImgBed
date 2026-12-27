@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { queryIndexFiles } from '../functions/utils/queryIndexFiles.js';
+import { queryIndexFiles } from '../functions/utils/database/queryIndexFiles.js';
 
 describe('custom KV file filters', () => {
     const now = Date.now();

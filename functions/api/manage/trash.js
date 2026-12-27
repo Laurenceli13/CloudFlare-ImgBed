@@ -1,7 +1,8 @@
 import { getDatabase } from '../../utils/databaseAdapter.js';
 import { batchAddFilesToIndex, batchRemoveFilesFromIndex, readIndex } from '../../utils/indexManager.js';
 import { fetchUploadConfig } from '../../utils/sysConfig.js';
-import { buildExpiryMarkerKey, getExpiresAt, isExpired, isMissingRecord } from '../../utils/fileExpiryHelpers.js';
+import { getExpiresAt, isExpired, isMissingRecord } from '../../utils/fileExpiryHelpers.js';
+import { buildExpiryMarkerKey } from '../../utils/database/kv/expiry.js';
 import {
     buildTrashedMetadata,
     isTrashed,

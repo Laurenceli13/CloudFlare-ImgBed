@@ -1,3 +1,4 @@
+import { hfBucketAsS3 } from '../utils/storage/storageRouting.js';
 import { fetchSecurityConfig } from "../utils/sysConfig";
 import { purgeCFCache, purgeRandomFileListCache, purgePublicFileListCache } from "../utils/purgeCache";
 import { addFileToIndex } from "../utils/indexManager.js";
@@ -5,6 +6,7 @@ import { getDatabase } from '../utils/databaseAdapter.js';
 import { resolveFileExt } from '../utils/mimeTypes.js';
 import { isUploadFormatAllowed } from '../utils/uploadFormat.js';
 import { analyzeUploadedImage } from '../utils/ai/uploadAnalysis.js';
+import { resolveUploadChannelRoute } from '../utils/mediaRouting.js';
 export { isExtValid, resolveFileExt } from '../utils/mimeTypes.js';
 
 // 统一的响应创建函数
@@ -502,6 +504,41 @@ export async function buildUniqueFileId(context, fileName, fileType = 'applicati
             throw new Error('无法生成唯一的文件ID');
         }
     }
+}
+
+export function selectUploadChannel(settings, name, { allowFallback = false } = {}) {
+    const { channels, loadBalance } = settings;
+    if (name) {
+        const selected = channels.find(channel => channel.name === name);
+        if (selected || !allowFallback) return selected;
+    }
+    return loadBalance?.enabled ? channels[Math.floor(Math.random() * channels.length)] : channels[0];
+}
+
+// 每个分块都按当前媒体路由复核。HF 分块会话固定具体桶，避免负载均衡把后续分块写到另一个桶。
+export function bindChunkChannel(context, session) {
+    const route = resolveUploadChannelRoute(
+        context.uploadConfig,
+        session.originalFileType,
+        session.uploadChannel,
+        session.channelName
+    );
+    if (route.channel === 'huggingface') {
+        const channelName = route.channelName || session.channelName;
+        const channel = context.uploadConfig.huggingface.channels.find(item => item.name === channelName);
+        if (channel?.storageType !== 'bucket') throw new Error('Hugging Face bucket is unavailable.');
+        context.hfBucket = hfBucketAsS3(channel);
+        return 's3';
+    }
+    context.specifiedChannelName = route.channelName || '';
+    return route.channel;
+}
+
+export function multipartS3Channel(context, uploadId) {
+    if (context.hfBucket) return context.hfBucket;
+    const { channels, loadBalance } = context.uploadConfig.s3;
+    return channels.find(channel => channel.name === context.specifiedChannelName)
+        || selectConsistentChannel(channels, uploadId, loadBalance.enabled);
 }
 
 // 基于uploadId的一致性渠道选择

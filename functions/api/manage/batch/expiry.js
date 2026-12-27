@@ -1,6 +1,7 @@
 import { getDatabase } from '../../../utils/databaseAdapter.js';
 import { batchAddFilesToIndex } from '../../../utils/indexManager.js';
-import { buildExpiryMarkerKey, getExpiresAt, isExpired, isMissingRecord } from '../../../utils/fileExpiryHelpers.js';
+import { getExpiresAt, isExpired, isMissingRecord } from '../../../utils/fileExpiryHelpers.js';
+import { buildExpiryMarkerKey } from '../../../utils/database/kv/expiry.js';
 import { isTrashed } from '../../../utils/fileOrganization.js';
 import { purgeCFCacheBatch, purgePublicFileListCache, purgeRandomFileListCache } from '../../../utils/purgeCache.js';
 
