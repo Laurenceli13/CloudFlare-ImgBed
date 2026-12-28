@@ -39,6 +39,19 @@ export async function onRequest(context) {  // Contents of context object
         return createResponse('Error: Your IP is blocked', { status: 403 });
     }
 
+    if (request.method !== 'POST') {
+        return createResponse(JSON.stringify({
+            code: 'METHOD_NOT_ALLOWED',
+            error: 'Use POST with multipart/form-data',
+        }), {
+            status: 405,
+            headers: {
+                'Content-Type': 'application/json',
+                'Allow': 'POST, OPTIONS',
+            },
+        });
+    }
+
     // HF 在分块初始化时就要选定渠道，提前排除容量已满的桶。
     const cleanupRequest = url.searchParams.get('cleanup') === 'true';
     const initChunked = url.searchParams.get('initChunked') === 'true';
@@ -84,7 +97,20 @@ async function processFileUpload(context, formdata = null) {
     const { request, url } = context;
 
     // 解析表单数据
-    formdata = formdata || await request.formData();
+    if (!formdata) {
+        try {
+            formdata = await request.formData();
+        } catch (error) {
+            console.warn('Invalid upload form body:', error?.message || error);
+            return createResponse(JSON.stringify({
+                code: 'INVALID_UPLOAD_FORM',
+                error: 'Expected multipart/form-data with a file field',
+            }), {
+                status: 400,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+    }
 
     // 将 formdata 存储在 context 中
     context.formdata = formdata;
@@ -103,6 +129,16 @@ async function processFileUpload(context, formdata = null) {
     // 获取文件信息
     const time = new Date().getTime();
     const file = formdata.get('file');
+    if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function'
+        || typeof file.name !== 'string' || !file.name.trim()) {
+        return createResponse(JSON.stringify({
+            code: 'FILE_REQUIRED',
+            error: 'Missing file field',
+        }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    }
     let fileName = file.name;
     const formatError = checkUploadFormat(fileName, context.uploadConfig);
     if (formatError) return formatError;

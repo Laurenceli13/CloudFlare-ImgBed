@@ -25,51 +25,63 @@ export async function errorHandling(context) {
 }
 
 export async function telemetryData(context) {
-  if (context.data.telemetry) {
+  if (!context.data.telemetry) {
+    return context.next();
+  }
+
+  let downstreamStarted = false;
+  let transaction = null;
+  try {
+    const parsedHeaders = {};
+    context.request.headers.forEach((value, key) => {
+      parsedHeaders[key] = value
+      //check if the value is empty
+      if (value.length > 0) {
+        context.data.sentry.setTag(key, value);
+      }
+    });
+    const CF = JSON.parse(JSON.stringify(context.request.cf ?? {}));
+    const parsedCF = {};
+    for (const key in CF) {
+      if (typeof CF[key] == "object") {
+        parsedCF[key] = JSON.stringify(CF[key]);
+      } else {
+        parsedCF[key] = CF[key];
+        if (CF[key].length > 0) {
+          context.data.sentry.setTag(key, CF[key]);
+        }
+      }
+    }
+    const data = {
+      headers: parsedHeaders,
+      cf: parsedCF,
+      url: context.request.url,
+      method: context.request.method,
+      redirect: context.request.redirect,
+    }
+    //get the url path
+    const urlPath = new URL(context.request.url).pathname;
+    const hostname = new URL(context.request.url).hostname;
+    context.data.sentry.setTag("path", urlPath);
+    context.data.sentry.setTag("url", data.url);
+    context.data.sentry.setTag("method", context.request.method);
+    context.data.sentry.setTag("redirect", context.request.redirect);
+    context.data.sentry.setContext("request", data);
+    transaction = context.data.sentry.startTransaction({ name: `${context.request.method} ${hostname}` });
+    //add the transaction to the context
+    context.data.transaction = transaction;
+    downstreamStarted = true;
+    return await context.next();
+  } catch (e) {
+    console.error(e);
+    // executeChain has already advanced past the route handler after next() starts.
+    // Re-throw downstream failures instead of calling next() again and turning them into 404s.
+    if (downstreamStarted) throw e;
+  } finally {
     try {
-      const parsedHeaders = {};
-      context.request.headers.forEach((value, key) => {
-        parsedHeaders[key] = value
-        //check if the value is empty
-        if (value.length > 0) {
-          context.data.sentry.setTag(key, value);
-        }
-      });
-      const CF = JSON.parse(JSON.stringify(context.request.cf));
-      const parsedCF = {};
-      for (const key in CF) {
-        if (typeof CF[key] == "object") {
-          parsedCF[key] = JSON.stringify(CF[key]);
-        } else {
-          parsedCF[key] = CF[key];
-          if (CF[key].length > 0) {
-            context.data.sentry.setTag(key, CF[key]);
-          }
-        }
-      }
-      const data = {
-        headers: parsedHeaders,
-        cf: parsedCF,
-        url: context.request.url,
-        method: context.request.method,
-        redirect: context.request.redirect,
-      }
-      //get the url path
-      const urlPath = new URL(context.request.url).pathname;
-      const hostname = new URL(context.request.url).hostname;
-      context.data.sentry.setTag("path", urlPath);
-      context.data.sentry.setTag("url", data.url);
-      context.data.sentry.setTag("method", context.request.method);
-      context.data.sentry.setTag("redirect", context.request.redirect);
-      context.data.sentry.setContext("request", data);
-      const transaction = context.data.sentry.startTransaction({ name: `${context.request.method} ${hostname}` });
-      //add the transaction to the context
-      context.data.transaction = transaction;
-      return await context.next();
+      transaction?.finish();
     } catch (e) {
-      console.log(e);
-    } finally {
-      context.data.transaction.finish();
+      console.error(e);
     }
   }
 

@@ -17,6 +17,7 @@ import * as apiManageAiImages from '../../functions/api/manage/ai/images.js';
 import * as apiManageAiModels from '../../functions/api/manage/ai/models.js';
 import * as apiManageAiTags from '../../functions/api/manage/ai/tags.js';
 import * as apiManageAiTest from '../../functions/api/manage/ai/test.js';
+import * as apiManageBatchExpiry from '../../functions/api/manage/batch/expiry.js';
 import * as apiManageBatchList from '../../functions/api/manage/batch/list.js';
 import * as apiManageBatchMove from '../../functions/api/manage/batch/move.js';
 import * as apiManageBatchSettings from '../../functions/api/manage/batch/settings.js';
@@ -46,6 +47,7 @@ import * as apiManageApiTokens from '../../functions/api/manage/apiTokens.js';
 import * as apiManageExpiry from '../../functions/api/manage/expiry.js';
 import * as apiManageList from '../../functions/api/manage/list.js';
 import * as apiManageQuota from '../../functions/api/manage/quota.js';
+import * as apiManageTrash from '../../functions/api/manage/trash.js';
 import * as apiPublicList from '../../functions/api/public/list.js';
 import * as uploadHuggingfaceCommitUpload from '../../functions/upload/huggingface/commitUpload.js';
 import * as uploadHuggingfaceCompleteMultipart from '../../functions/upload/huggingface/completeMultipart.js';
@@ -75,6 +77,7 @@ export const routes = [
     { path: '/api/manage/ai/models', module: apiManageAiModels, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/ai/tags', module: apiManageAiTags, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/ai/test', module: apiManageAiTest, middlewares: [mw_root, mw_api, mw_api_manage] },
+    { path: '/api/manage/batch/expiry', module: apiManageBatchExpiry, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/batch/list', module: apiManageBatchList, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/batch/move', module: apiManageBatchMove, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/batch/settings', module: apiManageBatchSettings, middlewares: [mw_root, mw_api, mw_api_manage] },
@@ -104,6 +107,7 @@ export const routes = [
     { path: '/api/manage/expiry', module: apiManageExpiry, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/list', module: apiManageList, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/manage/quota', module: apiManageQuota, middlewares: [mw_root, mw_api, mw_api_manage] },
+    { path: '/api/manage/trash', module: apiManageTrash, middlewares: [mw_root, mw_api, mw_api_manage] },
     { path: '/api/public/list', module: apiPublicList, middlewares: [mw_root, mw_api] },
     { path: '/upload/huggingface/commitUpload', module: uploadHuggingfaceCommitUpload, middlewares: [mw_root, mw_upload] },
     { path: '/upload/huggingface/completeMultipart', module: uploadHuggingfaceCompleteMultipart, middlewares: [mw_root, mw_upload] },

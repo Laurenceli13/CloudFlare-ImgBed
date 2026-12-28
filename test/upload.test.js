@@ -84,6 +84,36 @@ describe('upload', () => {
         assert.deepEqual(storage, {});
     });
 
+    it('returns 405 for non-POST upload requests instead of falling through to 404', async () => {
+        const route = await loadFunction('functions/upload/index.js', mocks);
+        const url = 'https://test/upload?uploadChannel=cfr2';
+        const ctx = context(url);
+        ctx.request = new Request(url, { method: 'GET' });
+        const response = await route.onRequest(ctx);
+        assert.equal(response.status, 405);
+        assert.equal(response.headers.get('Allow'), 'POST, OPTIONS');
+        assert.equal((await response.json()).code, 'METHOD_NOT_ALLOWED');
+        assert.deepEqual(storage, {});
+    });
+
+    it('returns JSON 400 for non-multipart upload bodies', async () => {
+        const route = await loadFunction('functions/upload/index.js', mocks);
+        const response = await route.onRequest(context('https://test/upload?uploadChannel=cfr2', '{}'));
+        assert.equal(response.status, 400);
+        assert.match(response.headers.get('Content-Type'), /application\/json/);
+        assert.equal((await response.json()).code, 'INVALID_UPLOAD_FORM');
+        assert.deepEqual(storage, {});
+    });
+
+    it('returns JSON 400 when a multipart upload omits the file field', async () => {
+        const route = await loadFunction('functions/upload/index.js', mocks);
+        const response = await route.onRequest(context('https://test/upload?uploadChannel=cfr2', new FormData()));
+        assert.equal(response.status, 400);
+        assert.match(response.headers.get('Content-Type'), /application\/json/);
+        assert.equal((await response.json()).code, 'FILE_REQUIRED');
+        assert.deepEqual(storage, {});
+    });
+
     it('enforces IP blocks even when recording is off, including both stages of direct upload', async () => {
         await db.put('manage@blockipList', '192.0.2.1');
         mocks.fetchSecurityConfig = async () => ({ upload: { recordUploadIp: false } });
