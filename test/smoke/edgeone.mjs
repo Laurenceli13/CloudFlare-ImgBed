@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { sqliteDatabase } from '../helpers/database.js';
+import { getDatabase } from '../../functions/utils/databaseAdapter.js';
+import { d1Response } from '../helpers/database.js';
+import { powerShellForm } from '../helpers/powerShellForm.mjs';
 import { createRemoteD1 } from '../../deploy/common/remoteD1.js';
+import { deploymentConfig, projectConfig } from '../../deploy/edgeone/config.js';
+import { prepareDatabase } from '../../deploy/common/schema.js';
+import { SqliteD1 } from '../../deploy/server/sqliteD1.js';
 import { buildEdgeOne } from '../../deploy/edgeone/build.js';
 
 const env = {
@@ -17,6 +22,47 @@ const turso = { TURSO_DATABASE_URL: 'libsql://db.test', TURSO_AUTH_TOKEN: 'test-
 assert.throws(() => createRemoteD1({ ...turso, ...env }), /DB_PROVIDER/);
 assert.throws(() => createRemoteD1({ ...env, DB_PROVIDER: 'turso' }), /TURSO_DATABASE_URL/);
 assert.throws(() => createRemoteD1({ ...env, CF_API_TOKEN: '' }), /CF_API_TOKEN/);
+
+// GitHub Actions supplies empty strings for unset secrets.
+assert.deepEqual(projectConfig({ EDGEONE_PROJECT_NAME: '', EDGEONE_AREA: '' }),
+    { name: 'cloudflare-imgbed', area: 'global' });
+assert.deepEqual(projectConfig({ EDGEONE_PROJECT_NAME: 'my-images', EDGEONE_AREA: 'overseas' }),
+    { name: 'my-images', area: 'overseas' });
+assert.deepEqual(projectConfig({ EDGEONE_PROJECT_NAME: 'my-images', EDGEONE_AREA: 'chinese-mainland' }, 'other'),
+    { name: 'other', area: 'chinese-mainland' });
+assert.throws(() => projectConfig({ EDGEONE_PROJECT_NAME: '--help' }), /EDGEONE_PROJECT_NAME/);
+assert.throws(() => projectConfig({ EDGEONE_AREA: 'china' }), /EDGEONE_AREA/);
+
+// Only explicitly selected GitHub secrets may reach the two server bundles.
+assert.deepEqual(deploymentConfig({ ...turso, EDGEONE_VARS: '', CF_D1_DATABASE_ID: '' }),
+    { ...turso, DB_PROVIDER: 'turso' });
+assert.deepEqual(deploymentConfig({ CF_ACCOUNT_ID: 'account', CF_D1_DATABASE_ID: 'database', CF_API_TOKEN: 'token' }),
+    { CF_ACCOUNT_ID: 'account', CF_D1_DATABASE_ID: 'database', CF_API_TOKEN: 'token', DB_PROVIDER: 'd1' });
+assert.throws(() => deploymentConfig({ ...turso, EDGEONE_VARS: '{"MAINTENANCE_CRON":"off"}' }), /separately/);
+assert.throws(() => deploymentConfig({}), /Turso or D1/);
+assert.throws(() => deploymentConfig({ ...env, ...turso }), /DB_PROVIDER/);
+assert.throws(() => deploymentConfig({ ...env, CF_API_TOKEN: '' }), /CF_API_TOKEN/);
+assert.throws(() => deploymentConfig({ ...turso, TURSO_AUTH_TOKEN: ' ' }), /TURSO_AUTH_TOKEN/);
+assert.throws(() => deploymentConfig({ ...turso, DB_PROVIDER: 'sqlite' }), /DB_PROVIDER/);
+for (const json of ['{private-value', 'null', '[]', '{"img_d1":1}', '{"__proto__":"x"}',
+    '{"EDGEONE_API_TOKEN":"private-value"}', '{"EDGEONE_AREA":"overseas"}', '{"CF_API_TOKEN":"private-value"}',
+    '{"BAD":{"type":"other","value":"private-value"}}']) {
+    assert.throws(() => deploymentConfig({ ...turso, EDGEONE_VARS: json }),
+        error => error.message.includes('EDGEONE_VARS') && !error.message.includes('private-value'));
+}
+const { CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN, ...site } = env;
+const secrets = {
+    CF_ACCOUNT_ID, CF_D1_DATABASE_ID, CF_API_TOKEN,
+    MAINTENANCE_CRON: 'off',
+    EDGEONE_API_TOKEN: 'never-ship-this-token', EDGEONE_PROJECT_NAME: 'deployment-only-project', EDGEONE_AREA: 'overseas',
+    TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL, TURSO_AUTH_TOKEN: 'unused-provider-token',
+    DB_PROVIDER: 'd1', OTHER_SECRET: 'unrelated-runner-secret',
+    EDGEONE_VARS: JSON.stringify({
+        ...site, S3_PATH_STYLE: true, AUTH_CODE: { value: site.AUTH_CODE, type: 'secret' },
+    }),
+};
+const deployment = deploymentConfig(secrets);
+assert.deepEqual(deployment, { ...env, DB_PROVIDER: 'd1' });
 
 // Exercise the actual libSQL HTTP client, including the conversion of typed rows.
 const libsql = createRemoteD1({ ...env, ...turso, DB_PROVIDER: 'turso' }, async (input, init) => {
@@ -38,7 +84,8 @@ const libsql = createRemoteD1({ ...env, ...turso, DB_PROVIDER: 'turso' }, async 
 const statement = libsql.prepare('SELECT id, timestamp FROM files WHERE id = ?').bind('photos/a.jpg');
 assert.deepEqual(await statement.first(), { id: 'photos/a.jpg', timestamp: 123 });
 
-const { sqlite, db } = await sqliteDatabase();
+const sqlite = new SqliteD1(':memory:');
+const db = getDatabase({ img_d1: sqlite });
 const output = await mkdtemp(join(tmpdir(), 'imgbed-edgeone-'));
 const originalFetch = globalThis.fetch;
 const parts = [];
@@ -52,11 +99,7 @@ async function remoteFetch(input, init) {
         assert.equal(url.pathname, '/client/v4/accounts/account/d1/database/database/query');
         assert.equal(request.headers.get('authorization'), 'Bearer test-token');
         if (unavailable) return new Response('private error', { status: 429 });
-        const { sql, params } = await request.json();
-        const statement = sqlite.db.prepare(sql);
-        const results = statement.reader ? statement.all(...params) : [];
-        const meta = statement.reader ? { changes: 0 } : statement.run(...params);
-        return Response.json({ success: true, result: [{ success: true, results, meta }] });
+        return d1Response(sqlite, await request.json());
     }
 
     assert.equal(url.hostname, 'storage.test');
@@ -83,19 +126,74 @@ async function remoteFetch(input, init) {
 
 async function verify() {
     await writeFile(join(output, 'package.json'), '{"type":"module"}');
-    await buildEdgeOne(output, 'frontend-dist');
+    const standalone = join(output, 'standalone');
+    const manifest = join(standalone, 'edgeone.json');
+    const readSchedules = async () => JSON.parse(await readFile(manifest, 'utf8')).schedules;
+    await buildEdgeOne(standalone, 'frontend-dist', undefined, '   ');
+    const [initial] = await readSchedules();
+    assert.equal(initial.cron, '0 2 * * *');
+    assert.equal(initial.timezone, 'UTC');
+    assert.equal(initial.path, '/maintenance');
+    assert.equal(initial.method, 'POST');
+    const standaloneApi = await import(pathToFileURL(join(standalone, 'cloud-functions/api/[[path]].js')));
+    assert.equal((await call(standaloneApi.onRequest, '/api/userConfig')).status, 503);
+
+    for (const invalid of ['bad', '0 2 * * * *', '65 2 * * *', '0 2 31 2 *', '*/30 * * * *', '0 1,2 * * *']) {
+        await assert.rejects(buildEdgeOne(standalone, 'frontend-dist', deployment, invalid), /MAINTENANCE_CRON/);
+        assert.deepEqual(await readSchedules(), [initial]);
+    }
+    await buildEdgeOne(standalone, 'frontend-dist', deployment, ' OFF ');
+    assert.deepEqual(await readSchedules(), []);
+    const cloud = join(standalone, 'cloud-functions');
+    assert.ok(!(await readdir(cloud)).includes('maintenance.js'));
+    const disabledRuntime = await readFile(join(cloud, 'runtime.mjs'), 'utf8');
+    assert.ok(!disabledRuntime.includes(initial.payload.token));
+    const disabled = await import(pathToFileURL(join(cloud, 'runtime.mjs')) + '?disabled');
+    const blocked = await call(disabled.maintenance, '/maintenance', {
+        method: 'POST', body: JSON.stringify(initial.payload),
+    });
+    assert.equal(blocked.status, 404);
+    assert.equal((await call(disabled.cloud, '/api/userConfig')).status, 200);
+    await buildEdgeOne(standalone, 'frontend-dist', undefined, '  15  5 * * 1  ');
+    const [custom] = await readSchedules();
+    assert.equal(custom.cron, '15 5 * * 1');
+    assert.equal(custom.timezone, 'UTC');
+    assert.notEqual(custom.payload.token, initial.payload.token);
+    assert.ok((await readdir(cloud)).includes('maintenance.js'));
+
+    await buildEdgeOne(output, 'frontend-dist', deployment);
+    const privateBundles = [
+        join(output, 'cloud-functions', 'runtime.mjs'),
+        join(output, 'edge-functions', 'runtime.mjs'),
+    ];
+    for (const file of await readdir(output, { recursive: true, withFileTypes: true })) {
+        if (!file.isFile()) continue;
+        const path = join(file.parentPath, file.name);
+        const bytes = await readFile(path);
+        for (const secret of [secrets.EDGEONE_API_TOKEN, secrets.EDGEONE_PROJECT_NAME,
+            secrets.TURSO_AUTH_TOKEN, secrets.OTHER_SECRET]) {
+            assert.ok(!bytes.includes(secret), path);
+        }
+        if (!privateBundles.includes(path)) {
+            for (const secret of [env.CF_API_TOKEN, env.S3_SECRET_ACCESS_KEY, env.AUTH_CODE]) {
+                assert.ok(!bytes.includes(secret), path);
+            }
+        }
+    }
     const load = async route => (await import(pathToFileURL(join(output, route + '.js')))).onRequest;
     const api = await load('cloud-functions/api/[[path]]');
     const upload = await load('cloud-functions/upload/index');
     const edge = await load('edge-functions/file/[[path]]');
     const maintenance = await load('cloud-functions/maintenance');
     const dav = await load('cloud-functions/dav/index');
-    function call(handler, path, init = {}, config = env) {
+    function call(handler, path, init = {}, config = {}) {
         const request = new Request('https://img.test' + path, init);
         return handler({ env: config, request, clientIp: '192.0.2.1' });
     }
 
-    assert.equal((await call(api, '/api/userConfig', {}, {})).status, 503);
+    // An empty Makers environment works. Conflicting console values cannot switch databases.
+    assert.equal((await call(api, '/api/userConfig', {}, turso)).status, 200);
+    assert.equal((await call(api, '/api/manage/list', {}, { BASIC_USER: '', BASIC_PASS: '' })).status, 401);
     assert.equal((await call(api, '/api/manage/list')).status, 401);
     assert.equal((await call(upload, '/upload', { method: 'POST' })).status, 401);
     assert.equal((await call(dav, '/dav', { method: 'OPTIONS' })).status, 204);
@@ -106,6 +204,17 @@ async function verify() {
     assert.equal(config.supportsIndexRebuild, false);
     assert.equal(config.uploadLimits.chunkSize, 5 * 1024 ** 2);
     assert.ok(!JSON.stringify(config).includes('test-token'));
+
+    const form = powerShellForm(new Uint8Array([0, 255, 128]));
+    const external = '/upload?uploadChannel=external&autoRetry=false';
+    assert.equal((await call(upload, external, form)).status, 401);
+    form.headers.authCode = env.AUTH_CODE;
+    const uploaded = await call(upload, external, form);
+    assert.equal(uploaded.status, 200);
+    const [link] = await uploaded.json();
+    const record = await db.getWithMetadata(link.src.slice('/file/'.length));
+    assert.equal(record.metadata.FileName, '测试 图片.png');
+    assert.equal(record.metadata.ExternalLink, 'https://example.invalid/image.png');
 
     const fields = { originalFileName: 'sample.jpg', originalFileType: 'image/jpeg', totalChunks: '2' };
     async function submit(query, part) {
@@ -149,6 +258,7 @@ async function verify() {
     await db.put('expired.jpg', '', { metadata: { Channel: 'External', TimeStamp: 1, ExpiresAt: 2 } });
     assert.equal((await call(edge, '/file/expired.jpg')).status, 404);
     const { schedules } = JSON.parse(await readFile(join(output, 'edgeone.json'), 'utf8'));
+    assert.equal(schedules[0].cron, '0 2 * * *');
     assert.equal((await call(maintenance, '/maintenance', { method: 'POST', body: '{}' })).status, 403);
     assert.ok(await db.getWithMetadata('expired.jpg'));
     const result = await call(maintenance, '/maintenance', {
@@ -171,9 +281,10 @@ async function verify() {
 }
 
 try {
+    await prepareDatabase(createRemoteD1(deployment, remoteFetch));
     globalThis.fetch = remoteFetch;
     await verify();
-    console.log('EdgeOne passed: generated handlers, auth, D1 REST, multipart S3, file reads and cleanup');
+    console.log('EdgeOne passed: deployment secrets, maintenance schedules, schema initialization, generated handlers, auth, D1 REST, multipart S3, file reads and cleanup');
 } finally {
     globalThis.fetch = originalFetch;
     sqlite.db.close();

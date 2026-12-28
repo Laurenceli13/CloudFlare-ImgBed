@@ -4,6 +4,7 @@ import { Miniflare } from 'miniflare';
 import { D1Database } from '../functions/utils/database/d1/adapter.js';
 import { getDatabase, checkDatabaseConfig, createDatabaseAdapter, readBackupSettings } from '../functions/utils/databaseAdapter.js';
 import { exceedsKVLimit } from '../functions/utils/metadata/fileUpdates.js';
+import { prepareDatabase } from '../deploy/common/schema.js';
 import { sqliteDatabase } from './helpers/database.js';
 
 describe('D1 database adapter', () => {
@@ -30,6 +31,15 @@ describe('D1 database adapter', () => {
             for (const key of [...obsolete, ...retained]) await db.put(key, 'value');
             await db.put('photos/a.jpg', 'file', { metadata: { TimeStamp: 1 } });
 
+            // Routine deployment adds missing objects but leaves legacy data for the explicit migration.
+            sqlite.exec('DROP TRIGGER update_files_updated_at; DROP INDEX idx_files_expires');
+            await prepareDatabase(sqlite);
+            for (const key of obsolete) assert.equal(await db.get(key), 'value');
+            assert.equal(await sqlite.prepare('SELECT COUNT(*) AS n FROM index_operations').first('n'), 0);
+            await sqlite.prepare('UPDATE files SET updated_at = NULL').run();
+            assert.ok(await sqlite.prepare('SELECT updated_at FROM files').first('updated_at'));
+
+            sqlite.exec('DROP INDEX idx_files_timestamp_id; DROP INDEX idx_files_directory_timestamp_id');
             sqlite.exec(migration);
             assert.deepEqual(fileIndexes.all(), expected);
             const legacyTables = sqlite.db.prepare(`
@@ -42,12 +52,12 @@ describe('D1 database adapter', () => {
 
             const version = sqlite.db.pragma('schema_version', { simple: true });
             sqlite.exec(migration);
+            assert.equal(await prepareDatabase(sqlite), 0);
             assert.equal(sqlite.db.pragma('schema_version', { simple: true }), version);
         } finally {
             sqlite.db.close();
         }
     });
-
     it('uses D1 when both D1 and KV bindings are present', async () => {
         const { sqlite } = await sqliteDatabase();
         try {
@@ -146,10 +156,11 @@ describe('D1 literal prefix listing', () => {
         const mf = new Miniflare({ modules: true, script: 'export default { fetch() { return new Response("ok"); } };', d1Databases: ['DB'] });
         try {
             const binding = await mf.getD1Database('DB');
-            const schema = (await readFile('database/init.sql', 'utf8')).replace(/--[^\n]*/g, '');
-            for (const statement of schema.split(/(?=CREATE (?:TABLE|INDEX|TRIGGER))/).filter(sql => sql.trim())) {
-                await binding.prepare(statement).run();
-            }
+            await binding.prepare('CREATE TABLE files (id TEXT)').run();
+            await assert.rejects(prepareDatabase(binding), /No compatible migration/);
+            assert.equal(await binding.prepare("SELECT name FROM sqlite_master WHERE name = 'settings'").first(), null);
+            await binding.prepare('DROP TABLE files').run();
+            await prepareDatabase(binding);
             const env = { img_d1: binding, SERVER_RUNTIME: 'worker' };
             const db = getDatabase(env);
             assert.equal(checkDatabaseConfig(env).capabilities.duplicateScan, false);
