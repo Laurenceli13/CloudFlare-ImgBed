@@ -21,7 +21,7 @@ import { resolveUploadExpiry } from '../utils/fileExpiryService.js';
 
 
 export async function onRequest(context) {  // Contents of context object
-    const { request, env, params, waitUntil, next, data } = context;
+    const { request, env, data } = context;
 
     // 解析请求的URL，存入 context
     const url = new URL(request.url);
@@ -65,55 +65,39 @@ export async function onRequest(context) {  // Contents of context object
         return await handleCleanupRequest(context, uploadId, totalChunks);
     }
 
-    // 检查是否为初始化分块上传请求
+    // 初始化分块上传时，在读取正文前校验有效期。
     if (initChunked) {
-        // 分块上传在开始前校验有效期参数，避免传完所有分块才在合并时被拒绝
         const expiry = await resolveUploadExpiry(context);
         if (expiry.error) {
             return createResponse(expiry.error, { status: 400 });
         }
-        return await initializeChunkedUpload(context);
     }
 
-    // 检查是否为分块上传
-    const isChunked = url.searchParams.get('chunked') === 'true';
-    const isMerge = url.searchParams.get('merge') === 'true';
-
-    if (isChunked) {
-        if (isMerge) {
-            return await handleChunkMerge(context);
-        } else {
-            return await handleChunkUpload(context);
-        }
+    // 上传入口只读取一次正文，部署端可按运行时提供兼容解析器。
+    try {
+        context.formdata = await (data?.parseUploadForm ? data.parseUploadForm(request) : request.formData());
+    } catch (error) {
+        console.warn('Invalid upload form body:', error?.message || error);
+        return createResponse(JSON.stringify({
+            code: 'INVALID_UPLOAD_FORM',
+            error: 'Expected multipart/form-data with a file field',
+        }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+        });
     }
 
-    // 处理非分块文件上传
-    return await processFileUpload(context);
+    if (initChunked) return initializeChunkedUpload(context);
+    if (url.searchParams.get('chunked') === 'true') {
+        return url.searchParams.get('merge') === 'true' ? handleChunkMerge(context) : handleChunkUpload(context);
+    }
+    return processFileUpload(context);
 }
 
 
 // 通用文件上传处理函数
-async function processFileUpload(context, formdata = null) {
-    const { request, url } = context;
-
-    // 解析表单数据
-    if (!formdata) {
-        try {
-            formdata = await request.formData();
-        } catch (error) {
-            console.warn('Invalid upload form body:', error?.message || error);
-            return createResponse(JSON.stringify({
-                code: 'INVALID_UPLOAD_FORM',
-                error: 'Expected multipart/form-data with a file field',
-            }), {
-                status: 400,
-                headers: { 'Content-Type': 'application/json' },
-            });
-        }
-    }
-
-    // 将 formdata 存储在 context 中
-    context.formdata = formdata;
+async function processFileUpload(context) {
+    const { formdata, url } = context;
 
     // 获得上传渠道类型
     const urlParamUploadChannel = url.searchParams.get('uploadChannel');

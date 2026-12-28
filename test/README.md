@@ -4,7 +4,7 @@ The suite protects file operations, access controls and deployment behavior that
 
 ## Running the checks
 
-From the repository root, use Node.js 22 and the locked dependencies (`npm ci`).
+From the repository root, use the latest Node.js 24 LTS patch release and the locked dependencies (`npm ci`).
 
 | Command | What it checks |
 | --- | --- |
@@ -24,7 +24,7 @@ For one module, run `node --import ./deploy/server/register.mjs ./node_modules/m
 | [Upload](upload.test.js), [format restrictions](uploadFormat.test.js), [file types](fileTypes.test.js) | Allowed uploads reach storage with the right file identity and metadata. Rejected uploads do not write. Check response formats, MIME detection and upload filters. Ordinary, multipart and direct uploads respect IP recording preferences and enforce IP blocks even when recording is off. |
 | [Media routing](mediaRouting.test.js), [upload](upload.test.js) | Per-media channel selection, named-channel validation, fallback when a routed channel is unavailable, external-link preservation, persisted upload settings, client exposure, and consistent routing for ordinary and chunked uploads |
 | [Read and list](read.test.js), [image processing](imageProcessing.test.js) | File contents and headers for GET, HEAD and Range, including S3 CDN fallback and partial, full or out-of-range responses. Directory and type filters, file counts during index updates, random-file queries, preview permissions, image conversion and fallback to the original |
-| [Move, rename and edit](update.test.js), [delete](delete.test.js) | Keep storage, metadata and index entries consistent. Folder operations include unindexed descendants, exclude sibling paths and report partial failures. Verify move conflicts, copy rollback, system record protection and retries after partial Discord deletion |
+| [Move, rename and edit](update.test.js), [delete](delete.test.js) | Keep storage, metadata and index entries consistent. Folder operations include unindexed descendants, exclude sibling paths and report partial failures. Verify move conflicts, copy rollback, system record protection, Discord retries, missing files on Hugging Face, S3 and WebDAV, and version checks for metadata-only deletion |
 | [Hugging Face repositories](huggingface.test.js) and [bucket downloads](read.test.js) | Check bucket creation, visibility for same-name buckets and datasets, confirmation before clearing history, file deletion retries and byte ranges across S3 redirects |
 | [File expiry](expiry.test.js) | Upload defaults and overrides, access after expiry, cache invalidation, administrative changes and cleanup on D1/SQLite and KV. Failed deletions remain retryable; stale markers must not delete renewed or replacement files |
 | [File organization](organization.test.js) | Infer source applications, preserve original expiry through trash/restore, enforce the permanent-delete guard, validate directory lifecycle rules and apply the longest prefix first, batch-update expiry, and resolve the real WebDAV file ID after duplicate-name renaming |
