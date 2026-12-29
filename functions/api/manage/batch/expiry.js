@@ -81,7 +81,7 @@ export async function onRequest(context) {
         if (updated.length > 0) {
             await batchAddFilesToIndex(context, updated);
         }
-        if (typeof db.listExpiredFiles !== 'function') {
+        if (db.type !== 'd1') {
             for (const item of markerCleanup) {
                 if (item.oldExpiresAt === null || item.oldExpiresAt === item.newExpiresAt) continue;
                 try {

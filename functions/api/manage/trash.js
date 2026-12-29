@@ -216,7 +216,7 @@ async function finalizeMetadataUpdate(context, updated, markerCleanup) {
     }
 
     const db = getDatabase(context.env);
-    if (typeof db.listExpiredFiles === 'function') return;
+    if (db.type === 'd1') return;
 
     for (const item of markerCleanup) {
         if (item.oldExpiresAt === null || item.oldExpiresAt === item.newExpiresAt) continue;

@@ -1,20 +1,14 @@
 import { lookup } from 'node:dns/promises';
 import { routes } from 'imgbed:routes';
 import { bindings, handleRequest } from './runtime.js';
-import { parseFormData } from '@remix-run/form-data-parser';
 import { runMaintenanceJob } from '../../functions/utils/maintenanceService.js';
 
 function resolveHost(hostname) {
     return lookup(hostname, { all: true, verbatim: true });
 }
 
-// 云函数的 Node 20 无法解析 PowerShell 的 -Form。文件大小沿用平台限制，避免解析器默认的 2 MiB 上限。
-function parseUploadForm(request) {
-    return parseFormData(request, { maxFileSize: Infinity });
-}
-
 export function cloud(event) {
-    return handleRequest(event, routes, { dnsLookup: resolveHost, parseUploadForm });
+    return handleRequest(event, routes, resolveHost);
 }
 
 export async function maintenance({ request, env }) {
